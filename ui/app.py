@@ -1,3 +1,4 @@
+import json
 import os
 import re
 from pathlib import Path
@@ -121,6 +122,22 @@ def list_topics() -> list[dict[str, Any]]:
     return rows
 
 
+@app.delete("/api/topics/{slug}")
+def delete_topic(slug: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "DELETE FROM topics WHERE slug = %s RETURNING id, slug",
+            (slug,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Topic not found")
+        conn.execute(
+            "DELETE FROM papers p WHERE NOT EXISTS (SELECT 1 FROM question_papers qp WHERE qp.paper_id = p.id)"
+        )
+        conn.commit()
+    return {"id": str(row["id"]), "deleted_slug": row["slug"]}
+
+
 @app.get("/api/questions")
 def list_questions(topic_id: Optional[UUID] = Query(default=None)) -> list[dict[str, Any]]:
     with get_conn() as conn:
@@ -209,7 +226,10 @@ def find_similar_questions(q: str = Query(..., min_length=3)) -> list[dict[str, 
 
 
 @app.get("/api/questions/{question_id}")
-def get_question_detail(question_id: UUID) -> dict[str, Any]:
+def get_question_detail(
+    question_id: UUID,
+    version: Optional[int] = Query(default=None),
+) -> dict[str, Any]:
     with get_conn() as conn:
         question = conn.execute(
             """
@@ -224,16 +244,37 @@ def get_question_detail(question_id: UUID) -> dict[str, Any]:
         if not question:
             raise HTTPException(status_code=404, detail="Research question not found")
 
-        report = conn.execute(
+        versions_rows = conn.execute(
             """
-            SELECT question_id, version, report_path, content_md, updated_at
+            SELECT version
             FROM reports
             WHERE question_id = %s
             ORDER BY version DESC
-            LIMIT 1
             """,
             (question_id,),
-        ).fetchone()
+        ).fetchall()
+        versions = [r["version"] for r in versions_rows]
+
+        if version is not None:
+            report = conn.execute(
+                """
+                SELECT question_id, version, report_path, content_md, updated_at
+                FROM reports
+                WHERE question_id = %s AND version = %s
+                """,
+                (question_id, version),
+            ).fetchone()
+        else:
+            report = conn.execute(
+                """
+                SELECT question_id, version, report_path, content_md, updated_at
+                FROM reports
+                WHERE question_id = %s
+                ORDER BY version DESC
+                LIMIT 1
+                """,
+                (question_id,),
+            ).fetchone()
 
         if not report:
             fallback = resolve_data_file(
@@ -276,6 +317,7 @@ def get_question_detail(question_id: UUID) -> dict[str, Any]:
     return {
         "question": question,
         "report": report,
+        "versions": versions,
         "papers": papers,
     }
 
@@ -358,10 +400,162 @@ def get_paper_pdf(paper_id: UUID) -> FileResponse:
 class RouteRequest(BaseModel):
     prompt: str
     active_question_id: Optional[UUID] = None
+    provider: Optional[Literal["local", "gemini"]] = None
+    model: Optional[str] = None
+
+
+def resolve_llm_config(
+    provider_override: Optional[str] = None,
+    model_override: Optional[str] = None,
+) -> dict[str, str]:
+    cfg = get_llm_config()
+    if provider_override == "gemini":
+        return {
+            "provider": "gemini",
+            "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "model": (model_override or "").strip() or "gemini-2.5-pro",
+            "api_key": (
+                os.environ.get("GEMINI_API_KEY")
+                or os.environ.get("THOTH_LLM_API_KEY")
+                or ""
+            ).strip(),
+        }
+    if provider_override == "local":
+        return {
+            "provider": "local",
+            "base_url": (
+                os.environ.get("THOTH_LLM_BASE_URL")
+                or "http://host.docker.internal:9931/v1"
+            ).strip().rstrip("/"),
+            "model": (model_override or "").strip() or cfg["model"],
+            "api_key": (os.environ.get("THOTH_LLM_API_KEY") or "not-needed").strip(),
+        }
+    if model_override:
+        cfg["model"] = model_override.strip()
+    return cfg
+
+
+async def try_llm_route(
+    text: str,
+    questions: list[dict[str, Any]],
+    topics: list[dict[str, Any]],
+    provider: Optional[str],
+    model: Optional[str],
+) -> Optional[dict[str, Any]]:
+    cfg = resolve_llm_config(provider, model)
+    if cfg["provider"] == "gemini" and not cfg["api_key"]:
+        return None
+
+    q_by_id = {str(q["id"]): q for q in questions}
+    t_by_slug = {t["slug"]: t for t in topics}
+
+    topics_summary = "\n".join(
+        f"- slug={t['slug']} | name={t['name']}" for t in topics[:20]
+    ) or "(none)"
+    questions_summary = "\n".join(
+        f"- id={q['id']} | topic_slug={q['topic_slug']} | papers={q['paper_count']} | question={q['question']}"
+        for q in questions[:25]
+    ) or "(none)"
+
+    sys_msg = (
+        "You route academic research prompts for Thoth. Respond with ONLY valid JSON.\n"
+        "Decide whether the prompt:\n"
+        '1. "extend": extends or narrows one of the existing research questions\n'
+        '2. "new_question": is a distinct new question under an existing topic\n'
+        '3. "new_topic": requires a brand-new topic\n\n'
+        "JSON schema:\n"
+        '{"action": "extend"|"new_question"|"new_topic", '
+        '"question_id": "<uuid or null>", '
+        '"topic_slug": "<existing slug or new kebab-case slug>", '
+        '"topic_name": "<concise 2-3 word domain title>"}'
+    )
+    user_msg = (
+        f"Existing topics:\n{topics_summary}\n\n"
+        f"Existing questions:\n{questions_summary}\n\n"
+        f"User prompt: {text}"
+    )
+
+    headers = {"Content-Type": "application/json"}
+    if cfg["api_key"]:
+        headers["Authorization"] = f"Bearer {cfg['api_key']}"
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(
+                f"{cfg['base_url']}/chat/completions",
+                headers=headers,
+                json={
+                    "model": cfg["model"],
+                    "temperature": 0.0,
+                    "messages": [
+                        {"role": "system", "content": sys_msg},
+                        {"role": "user", "content": user_msg},
+                    ],
+                },
+            )
+            resp.raise_for_status()
+            raw = resp.json()["choices"][0]["message"]["content"].strip()
+    except Exception:
+        return None
+
+    match = re.search(r"\{[\s\S]*\}", raw)
+    if not match:
+        return None
+    try:
+        parsed = json.loads(match.group(0))
+    except Exception:
+        return None
+
+    action = parsed.get("action")
+    if action == "extend":
+        qid = str(parsed.get("question_id") or "")
+        q = q_by_id.get(qid)
+        if not q:
+            return None
+        return {
+            "action": "extend",
+            "score": 1.0,
+            "topic_id": q["topic_id"],
+            "topic_slug": q["topic_slug"],
+            "topic_name": q["topic_name"],
+            "question_id": q["id"],
+            "question": q["question"],
+            "paper_count": q["paper_count"],
+            "guidance": text,
+        }
+    if action == "new_question":
+        slug = str(parsed.get("topic_slug") or "")
+        t = t_by_slug.get(slug)
+        if not t:
+            return None
+        return {
+            "action": "new_question",
+            "topic_id": t["id"],
+            "topic_slug": t["slug"],
+            "topic_name": t["name"],
+            "question_id": None,
+            "question": text,
+        }
+    if action == "new_topic":
+        t_name = str(parsed.get("topic_name") or "").strip()
+        t_slug = str(parsed.get("topic_slug") or "").strip().lower()
+        if not t_name:
+            return None
+        if not t_slug:
+            t_slug = "-".join(re.findall(r"[a-z0-9]+", t_name.lower())) or "general-research"
+        return {
+            "action": "new_topic",
+            "topic_id": None,
+            "topic_slug": t_slug,
+            "topic_name": t_name,
+            "question_id": None,
+            "question": text,
+        }
+    return None
 
 
 @app.post("/api/research/route")
-def route_research_prompt(req: RouteRequest) -> dict[str, Any]:
+async def route_research_prompt(req: RouteRequest) -> dict[str, Any]:
     text = req.prompt.strip()
     if not text:
         raise HTTPException(status_code=400, detail="prompt is required")
@@ -397,6 +591,12 @@ def route_research_prompt(req: RouteRequest) -> dict[str, Any]:
         topics = conn.execute(
             "SELECT id, slug, name, description FROM topics ORDER BY created_at DESC"
         ).fetchall()
+
+    llm_decision = await try_llm_route(
+        text, questions, topics, req.provider, req.model
+    )
+    if llm_decision is not None:
+        return llm_decision
 
     best_q = None
     best_q_score = 0.0
@@ -561,6 +761,22 @@ async def get_research_job(job_id: str) -> dict[str, Any]:
     try:
         async with httpx.AsyncClient(timeout=2.0) as client:
             resp = await client.get(f"{HERMES_BRIDGE_URL}/jobs/{job_id}")
+            if resp.status_code == 404:
+                raise HTTPException(status_code=404, detail="Job not found")
+            resp.raise_for_status()
+            return resp.json()
+    except httpx.ConnectError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Hermes bridge is not running",
+        ) from exc
+
+
+@app.post("/api/research/jobs/{job_id}/stop")
+async def stop_research_job(job_id: str) -> dict[str, Any]:
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.post(f"{HERMES_BRIDGE_URL}/jobs/{job_id}/stop")
             if resp.status_code == 404:
                 raise HTTPException(status_code=404, detail="Job not found")
             resp.raise_for_status()
@@ -740,30 +956,7 @@ async def shallow_chat(req: ChatRequest) -> dict[str, Any]:
             latest_user,
         )
 
-    cfg = get_llm_config()
-    if req.provider == "gemini":
-        cfg = {
-            "provider": "gemini",
-            "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-            "model": (req.model or "").strip() or "gemini-2.5-pro",
-            "api_key": (
-                os.environ.get("GEMINI_API_KEY")
-                or os.environ.get("THOTH_LLM_API_KEY")
-                or ""
-            ).strip(),
-        }
-    elif req.provider == "local":
-        cfg = {
-            "provider": "local",
-            "base_url": (
-                os.environ.get("THOTH_LLM_BASE_URL")
-                or "http://host.docker.internal:9931/v1"
-            ).strip().rstrip("/"),
-            "model": (req.model or "").strip() or cfg["model"],
-            "api_key": (os.environ.get("THOTH_LLM_API_KEY") or "not-needed").strip(),
-        }
-    elif req.model:
-        cfg["model"] = req.model.strip()
+    cfg = resolve_llm_config(req.provider, req.model)
 
     if cfg["provider"] == "gemini" and not cfg["api_key"]:
         raise HTTPException(

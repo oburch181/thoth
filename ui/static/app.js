@@ -12,6 +12,7 @@ const state = {
   routeTimer: null,
   forceNew: false,
   pendingJobStartedAt: null,
+  dismissedJobIds: new Set(),
   modelsByProfile: {
     "thoth-local": ["Qwen3.8-27B-UD-Q8_K_XL"],
     "thoth-cloud": ["gemini-2.5-pro", "gemini-2.5-flash"],
@@ -20,8 +21,10 @@ const state = {
 
 const els = {
   topicSelect: document.getElementById("topicSelect"),
+  deleteTopicBtn: document.getElementById("deleteTopicBtn"),
   questionSelect: document.getElementById("questionSelect"),
   questionStatus: document.getElementById("questionStatus"),
+  versionSelect: document.getElementById("versionSelect"),
   questionTitle: document.getElementById("questionTitle"),
   topicSubtitle: document.getElementById("topicSubtitle"),
   liveProgress: document.getElementById("liveProgress"),
@@ -254,12 +257,15 @@ async function loadTopics() {
   els.topicSelect.innerHTML = "";
   if (!state.topics.length) {
     els.topicSelect.innerHTML = '<option value="">No topics yet</option>';
+    els.deleteTopicBtn.classList.add("hidden");
     await loadQuestions("");
     return;
   }
+  els.deleteTopicBtn.classList.remove("hidden");
   for (const t of state.topics) {
     const opt = document.createElement("option");
     opt.value = t.id;
+    opt.dataset.slug = t.slug;
     opt.textContent = `${t.name} (${t.question_count})`;
     els.topicSelect.appendChild(opt);
   }
@@ -271,10 +277,10 @@ async function loadQuestions(topicId) {
   state.questions = await fetchJson(url);
   els.questionSelect.innerHTML = "";
   if (!state.questions.length) {
-    els.questionSelect.innerHTML = '<option value="">No questions</option>';
+    els.questionSelect.innerHTML = '<option value="">No prompts</option>';
     state.currentQuestionId = null;
     state.currentQuestion = null;
-    els.questionTitle.textContent = "No research questions in this topic";
+    els.questionTitle.textContent = "No research prompts in this topic";
     els.topicSubtitle.textContent = "";
     els.questionStatus.textContent = "none";
     els.questionStatus.className = "badge muted";
@@ -292,13 +298,25 @@ async function loadQuestions(topicId) {
   await loadQuestionDetail(state.questions[0].id);
 }
 
-async function loadQuestionDetail(questionId) {
+async function loadQuestionDetail(questionId, version = null) {
   state.currentQuestionId = questionId;
   state.chatHistory = [];
-  const data = await fetchJson(`/api/questions/${encodeURIComponent(questionId)}`);
+  const vParam = version ? `?version=${encodeURIComponent(version)}` : "";
+  const data = await fetchJson(`/api/questions/${encodeURIComponent(questionId)}${vParam}`);
   const q = data.question;
   state.currentQuestion = q;
   const papers = data.papers || [];
+  const versions = data.versions || [];
+
+  if (versions.length > 1) {
+    els.versionSelect.innerHTML = versions
+      .map((v) => `<option value="${v}">v${v}${v === versions[0] ? " (latest)" : ""}</option>`)
+      .join("");
+    els.versionSelect.value = String(data.report?.version || versions[0]);
+    els.versionSelect.classList.remove("hidden");
+  } else {
+    els.versionSelect.classList.add("hidden");
+  }
 
   state.paperTitleMap = {};
   for (const p of papers) {
@@ -442,8 +460,23 @@ document.addEventListener("click", (e) => {
 });
 
 els.topicSelect.addEventListener("change", () => loadQuestions(els.topicSelect.value));
+els.deleteTopicBtn.addEventListener("click", async () => {
+  const opt = els.topicSelect.selectedOptions[0];
+  const slug = opt?.dataset.slug;
+  if (!slug) return;
+  if (!window.confirm(`Delete topic "${opt.textContent}" and all its questions, analyses, and reports?`)) {
+    return;
+  }
+  await fetchJson(`/api/topics/${encodeURIComponent(slug)}`, { method: "DELETE" });
+  await loadTopics();
+});
 els.questionSelect.addEventListener("change", () => {
   if (els.questionSelect.value) loadQuestionDetail(els.questionSelect.value);
+});
+els.versionSelect.addEventListener("change", () => {
+  if (state.currentQuestionId && els.versionSelect.value) {
+    loadQuestionDetail(state.currentQuestionId, els.versionSelect.value);
+  }
 });
 els.modalClose.addEventListener("click", () => els.sourceModal.classList.add("hidden"));
 els.modalBackdrop.addEventListener("click", () => els.sourceModal.classList.add("hidden"));
@@ -458,6 +491,12 @@ els.chatForm.addEventListener("submit", async (e) => {
   appendChatMessage("user", text);
   state.chatHistory.push({ role: "user", content: text });
 
+  const pendingMsg = document.createElement("div");
+  pendingMsg.className = "msg assistant";
+  pendingMsg.innerHTML = `<span class="progress-title"><span class="spinner" aria-hidden="true"></span><span>Thinking...</span></span>`;
+  els.chatMessages.appendChild(pendingMsg);
+  els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
+
   try {
     const res = await fetchJson("/api/chat", {
       method: "POST",
@@ -470,9 +509,11 @@ els.chatForm.addEventListener("submit", async (e) => {
         messages: state.chatHistory,
       }),
     });
+    pendingMsg.remove();
     state.chatHistory.push({ role: "assistant", content: res.reply });
     appendChatMessage("assistant", renderMarkdown(res.reply), true);
   } catch (err) {
+    pendingMsg.remove();
     appendChatMessage("assistant", `Error: ${err.message}`);
   } finally {
     els.chatSend.disabled = false;
@@ -556,12 +597,19 @@ async function renderLiveProgress(question, papers) {
     j.question.toLowerCase() === question.question.toLowerCase();
 
   const activeRunningJob = runningJobs.find(isJobForQuestion) || runningJobs[0] || null;
-  const matchingJob = activeRunningJob || jobs.find(isJobForQuestion) || null;
+  const recentTerminalJob = jobs.find(
+    (j) =>
+      (j.status === "failed" || j.status === "stopped") &&
+      !state.dismissedJobIds.has(j.job_id) &&
+      isJobForQuestion(j)
+  );
+  const matchingJob = activeRunningJob || recentTerminalJob || jobs.find(isJobForQuestion) || null;
   const isRunningThisQuestion = Boolean(activeRunningJob && isJobForQuestion(activeRunningJob));
 
-  const isActiveQuestion = question && question.status !== "synthesized";
-  if (!isActiveQuestion && runningJobs.length === 0) {
+  const isActiveQuestion = question && question.status !== "synthesized" && !recentTerminalJob;
+  if (!activeRunningJob && !recentTerminalJob && (!question || question.status === "synthesized")) {
     els.liveProgress.classList.add("hidden");
+    els.liveProgress.classList.remove("failed");
     stopPolling();
     return;
   }
@@ -653,9 +701,19 @@ async function renderLiveProgress(question, papers) {
     }
   }
 
-  const activeBanner = runningJobs.length
-    ? `<span class="progress-title"><span class="spinner" aria-hidden="true"></span><span><strong>Deep research running</strong> (${escapeHtml(runningJobs[0].profile)}: ${escapeHtml(runningJobs[0].topic_name)})</span></span>`
-    : `<span class="progress-title"><span class="spinner" aria-hidden="true"></span><span><strong>In progress</strong> (${escapeHtml(question.status)})</span></span>`;
+  const isTerminalFailure = Boolean(!activeRunningJob && recentTerminalJob);
+  els.liveProgress.classList.toggle("failed", isTerminalFailure);
+
+  let activeBanner = `<span class="progress-title"><span class="spinner" aria-hidden="true"></span><span><strong>In progress</strong> (${escapeHtml(question.status)})</span></span>`;
+  if (activeRunningJob) {
+    activeBanner = `<span class="progress-title"><span class="spinner" aria-hidden="true"></span><span><strong>Deep research running</strong> (${escapeHtml(activeRunningJob.profile)}: ${escapeHtml(activeRunningJob.topic_name)})</span></span>`;
+  } else if (recentTerminalJob) {
+    const reason =
+      recentTerminalJob.status === "stopped"
+        ? "Deep research stopped"
+        : `Deep research failed (exit ${recentTerminalJob.returncode ?? "?"})`;
+    activeBanner = `<strong>${escapeHtml(reason)}</strong> (${escapeHtml(recentTerminalJob.topic_name)})`;
+  }
 
   els.liveProgress.classList.remove("hidden");
   els.liveProgress.innerHTML = `
@@ -666,6 +724,16 @@ async function renderLiveProgress(question, papers) {
         <span>Selected: <strong>${counts.selected}</strong></span>
         <span>Converted: <strong>${counts.converted}</strong></span>
         <span>Analyzed: <strong>${counts.analyzed}/${question.target_paper_count}</strong></span>
+        ${
+          activeRunningJob
+            ? `<button type="button" class="btn danger" id="stopJobBtn">Stop</button>`
+            : ""
+        }
+        ${
+          recentTerminalJob
+            ? `<button type="button" class="btn secondary" id="dismissJobBtn">Dismiss</button>`
+            : ""
+        }
         ${
           matchingJob
             ? `<button type="button" class="btn secondary" id="toggleLogBtn">${state.showLog ? "Hide Log" : "Show Log"}</button>`
@@ -683,6 +751,25 @@ async function renderLiveProgress(question, papers) {
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  const stopBtn = document.getElementById("stopJobBtn");
+  if (stopBtn && activeRunningJob) {
+    stopBtn.addEventListener("click", async () => {
+      stopBtn.disabled = true;
+      await fetchJson(`/api/research/jobs/${encodeURIComponent(activeRunningJob.job_id)}/stop`, {
+        method: "POST",
+      });
+      await renderLiveProgress(question, papers);
+    });
+  }
+
+  const dismissBtn = document.getElementById("dismissJobBtn");
+  if (dismissBtn && recentTerminalJob) {
+    dismissBtn.addEventListener("click", () => {
+      state.dismissedJobIds.add(recentTerminalJob.job_id);
+      renderLiveProgress(question, papers);
+    });
+  }
+
   const toggleBtn = document.getElementById("toggleLogBtn");
   if (toggleBtn) {
     toggleBtn.addEventListener("click", () => {
@@ -691,7 +778,11 @@ async function renderLiveProgress(question, papers) {
     });
   }
 
-  startPolling();
+  if (activeRunningJob || isActiveQuestion) {
+    startPolling();
+  } else {
+    stopPolling();
+  }
 }
 
 function startPolling() {
@@ -756,7 +847,7 @@ function renderRoutePreview() {
     label = `<strong>Extending existing:</strong> ${escapeHtml(d.topic_name)} (${d.paper_count} papers)`;
     toggleHtml = `<button type="button" class="btn secondary" id="routeOverrideBtn">Start new instead</button>`;
   } else if (d.action === "new_question" || (d.action === "extend" && state.forceNew)) {
-    label = `<strong>New question under:</strong> ${escapeHtml(d.topic_name)}`;
+    label = `<strong>New research prompt under:</strong> ${escapeHtml(d.topic_name)}`;
     if (d.action === "extend") {
       toggleHtml = `<button type="button" class="btn secondary" id="routeOverrideBtn">Extend existing</button>`;
     }
@@ -802,6 +893,8 @@ async function updateRoutePreview() {
       body: JSON.stringify({
         prompt: text,
         active_question_id: state.currentQuestionId,
+        provider: els.activeProfile.value === "thoth-cloud" ? "gemini" : "local",
+        model: els.activeModel.value || null,
       }),
     });
     renderRoutePreview();

@@ -137,7 +137,19 @@ pub async fn run(cmd: PaperCommand) -> Result<()> {
                 .await
                 .context("failed to check existing paper")?
             } else {
-                None
+                sqlx::query_as(
+                    r#"
+                    SELECT id, doi, arxiv_id, title, authors, abstract_text, published_year,
+                           pdf_url, pdf_path, md_path, content_sha256, zotero_key, created_at
+                    FROM papers
+                    WHERE LOWER(TRIM(title)) = LOWER(TRIM($1))
+                    LIMIT 1
+                    "#,
+                )
+                .bind(&input.title)
+                .fetch_optional(&mut *tx)
+                .await
+                .context("failed to check existing paper by title")?
             };
 
             let paper: Paper = match existing {

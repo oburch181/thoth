@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -15,12 +16,55 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOG_DIR = Path(os.environ.get("THOTH_BRIDGE_LOG_DIR", "/tmp/thoth-hermes-jobs"))
+JOBS_FILE = LOG_DIR / "jobs.json"
 HOST = os.environ.get("THOTH_BRIDGE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("THOTH_BRIDGE_PORT", "9932"))
 ALLOWED_PROFILES = {"thoth-local", "thoth-cloud"}
 
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
+
+
+def is_pid_alive(pid: int | None) -> bool:
+    if not pid or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def save_jobs_locked() -> None:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_path = JOBS_FILE.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(JOBS, indent=2), encoding="utf-8")
+    os.replace(tmp_path, JOBS_FILE)
+
+
+def load_jobs() -> None:
+    if not JOBS_FILE.is_file():
+        return
+    try:
+        loaded = json.loads(JOBS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(loaded, dict):
+        return
+    with JOBS_LOCK:
+        JOBS.clear()
+        for jid, job in loaded.items():
+            if not isinstance(job, dict):
+                continue
+            if job.get("status") == "running" and not is_pid_alive(job.get("pid")):
+                job["status"] = "failed"
+                job["finished_at"] = job.get("finished_at") or time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime()
+                )
+            JOBS[jid] = job
+        save_jobs_locked()
 
 
 def build_prompt(
@@ -68,9 +112,11 @@ def watch_job(job_id: str, proc: subprocess.Popen[bytes], log_file: Any) -> None
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if job is not None:
-            job["status"] = "completed" if rc == 0 else "failed"
+            if job.get("status") == "running":
+                job["status"] = "completed" if rc == 0 else "failed"
             job["returncode"] = rc
             job["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            save_jobs_locked()
 
 
 def read_agent_log_tail(profile: str, offset: int, max_lines: int = 80) -> str:
@@ -151,6 +197,26 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"detail": "Not found"})
 
     def do_POST(self) -> None:
+        if self.path.startswith("/jobs/") and self.path.endswith("/stop"):
+            job_id = self.path.removeprefix("/jobs/").removesuffix("/stop").strip("/")
+            with JOBS_LOCK:
+                job = JOBS.get(job_id)
+                if job is None:
+                    self._send_json(404, {"detail": "Job not found"})
+                    return
+                pid = job.get("pid")
+                if job.get("status") == "running" and is_pid_alive(pid):
+                    try:
+                        os.killpg(pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                job["status"] = "stopped"
+                job["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                save_jobs_locked()
+                snapshot = dict(job)
+            self._send_json(200, snapshot)
+            return
+
         if self.path != "/run":
             self._send_json(404, {"detail": "Not found"})
             return
@@ -167,6 +233,30 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if profile not in ALLOWED_PROFILES:
             self._send_json(400, {"detail": f"Invalid profile: {profile}"})
             return
+
+        if profile == "thoth-local":
+            with JOBS_LOCK:
+                active_local = next(
+                    (
+                        j
+                        for j in JOBS.values()
+                        if j.get("profile") == "thoth-local"
+                        and j.get("status") == "running"
+                        and is_pid_alive(j.get("pid"))
+                    ),
+                    None,
+                )
+            if active_local is not None:
+                self._send_json(
+                    409,
+                    {
+                        "detail": (
+                            f"A thoth-local job ({active_local['job_id']}) is already running. "
+                            "Wait for it to finish, stop it, or switch to thoth-cloud."
+                        )
+                    },
+                )
+                return
 
         question = str(data.get("question") or "").strip()
         if not question:
@@ -259,6 +349,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         }
         with JOBS_LOCK:
             JOBS[job_id] = job
+            save_jobs_locked()
 
         threading.Thread(
             target=watch_job,
@@ -270,6 +361,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    load_jobs()
     server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
     print(f"Thoth Hermes bridge listening on http://{HOST}:{PORT}", flush=True)
     server.serve_forever()
