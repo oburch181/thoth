@@ -232,12 +232,18 @@ async function loadHealth() {
     els.bridgeDot.title = data.bridge_connected
       ? "Hermes bridge: ready"
       : "Hermes bridge: offline (start with ./scripts/start.sh)";
-    if (llm.provider === "gemini") {
+
+    const savedProfile = localStorage.getItem("thoth.activeProfile");
+    const savedModel = localStorage.getItem("thoth.activeModel");
+
+    if (savedProfile === "thoth-local" || savedProfile === "thoth-cloud") {
+      els.activeProfile.value = savedProfile;
+    } else if (llm.provider === "gemini") {
       els.activeProfile.value = "thoth-cloud";
     } else {
       els.activeProfile.value = "thoth-local";
     }
-    await loadResearchModels(llm.model);
+    await loadResearchModels(savedModel || llm.model);
   } catch (err) {
     els.bridgeDot.className = "bridge-dot off";
   }
@@ -544,12 +550,14 @@ async function renderLiveProgress(question, papers) {
   }
   state.activeJobs = jobs;
   const runningJobs = jobs.filter((j) => j.status === "running");
-  const matchingJob = jobs.find(
-    (j) =>
-      (j.question_id && j.question_id === question.id) ||
-      j.topic_slug === question.topic_slug ||
-      j.question.toLowerCase() === question.question.toLowerCase()
-  );
+  const isJobForQuestion = (j) =>
+    (j.question_id && j.question_id === question.id) ||
+    j.topic_slug === question.topic_slug ||
+    j.question.toLowerCase() === question.question.toLowerCase();
+
+  const activeRunningJob = runningJobs.find(isJobForQuestion) || runningJobs[0] || null;
+  const matchingJob = activeRunningJob || jobs.find(isJobForQuestion) || null;
+  const isRunningThisQuestion = Boolean(activeRunningJob && isJobForQuestion(activeRunningJob));
 
   const isActiveQuestion = question && question.status !== "synthesized";
   if (!isActiveQuestion && runningJobs.length === 0) {
@@ -564,7 +572,33 @@ async function renderLiveProgress(question, papers) {
   }
 
   let currentStep = 1;
-  if (question.status === "synthesized") {
+  if (activeRunningJob) {
+    if (!isRunningThisQuestion) {
+      // Running a brand-new topic/question not yet selected in the dropdown
+      currentStep = 1;
+    } else {
+      const sinceMs = new Date(activeRunningJob.started_at).getTime() - 5000;
+      const runPapers = papers.filter(
+        (p) => p.updated_at && new Date(p.updated_at).getTime() >= sinceMs
+      );
+      const runCounts = { discovered: 0, selected: 0, converted: 0, analyzed: 0 };
+      for (const p of runPapers) {
+        if (runCounts[p.link_status] !== undefined) runCounts[p.link_status] += 1;
+      }
+      const target = activeRunningJob.target_papers || question.target_paper_count || 5;
+      if (runCounts.analyzed >= target && runCounts.selected === 0 && runCounts.converted === 0) {
+        currentStep = 5;
+      } else if (runCounts.converted > 0 || runCounts.analyzed > 0) {
+        currentStep = 4;
+      } else if (runCounts.selected > 0) {
+        currentStep = 3;
+      } else if (runPapers.length > 0 || activeRunningJob.question_id) {
+        currentStep = 2;
+      } else {
+        currentStep = 1;
+      }
+    }
+  } else if (question.status === "synthesized") {
     currentStep = 5;
   } else if (counts.analyzed > 0 && counts.selected === 0 && counts.converted === 0) {
     currentStep = 5;
@@ -643,6 +677,11 @@ async function renderLiveProgress(question, papers) {
     ${recentHtml}
     ${logHtml}
   `;
+
+  const logEl = els.liveProgress.querySelector(".log-drawer");
+  if (logEl) {
+    logEl.scrollTop = logEl.scrollHeight;
+  }
 
   const toggleBtn = document.getElementById("toggleLogBtn");
   if (toggleBtn) {
@@ -823,8 +862,13 @@ els.resPrompt.addEventListener("input", () => {
   state.routeTimer = setTimeout(updateRoutePreview, 300);
 });
 
-els.activeProfile.addEventListener("change", () => syncActiveModels());
+els.activeProfile.addEventListener("change", () => {
+  localStorage.setItem("thoth.activeProfile", els.activeProfile.value);
+  syncActiveModels();
+  localStorage.setItem("thoth.activeModel", els.activeModel.value || "");
+});
 els.activeModel.addEventListener("change", () => {
+  localStorage.setItem("thoth.activeModel", els.activeModel.value || "");
   if (els.resModelSummary) {
     els.resModelSummary.textContent = `${els.activeProfile.value} · ${els.activeModel.value || "default"}`;
   }
