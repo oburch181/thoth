@@ -168,6 +168,24 @@ fn cli_and_db_vertical_slice_and_idempotency() {
     );
     assert_eq!(p2["paper"]["id"], pid);
 
+    // 4b. paper without DOI/arXiv deduplicates by title
+    let title_only = serde_json::json!({
+        "title": "  Title Only Grey Literature Paper  ",
+        "published_year": 2024
+    })
+    .to_string();
+    let tpaper1 = run_thoth_json(
+        &["paper", "add", "--question-id", &qid, "--json", &title_only],
+        &db_url,
+        &data_dir,
+    );
+    let tpaper2 = run_thoth_json(
+        &["paper", "add", "--question-id", &qid, "--json", &title_only],
+        &db_url,
+        &data_dir,
+    );
+    assert_eq!(tpaper1["paper"]["id"], tpaper2["paper"]["id"]);
+
     // 5. paper select
     let sel = run_thoth_json(
         &[
@@ -220,11 +238,12 @@ fn cli_and_db_vertical_slice_and_idempotency() {
     let status1 = run_thoth_json(&["question", "status", "--id", &qid], &db_url, &data_dir);
     assert_eq!(status1["question"]["status"], "analyzing");
     assert_eq!(status1["counts"]["analyzed"], 1);
-    assert_eq!(status1["counts"]["total"], 1);
+    assert_eq!(status1["counts"]["total"], 2);
     let papers_status = status1["papers"].as_array().expect("papers array");
-    assert_eq!(papers_status.len(), 1);
-    assert_eq!(papers_status[0]["paper_id"], pid);
-    assert_eq!(papers_status[0]["status"], "analyzed");
+    assert_eq!(papers_status.len(), 2);
+    assert!(papers_status
+        .iter()
+        .any(|p| p["paper_id"] == pid && p["status"] == "analyzed"));
 
     // 7b. paper show returns paper metadata
     let pshow = run_thoth_json(&["paper", "show", "--id", &pid], &db_url, &data_dir);
@@ -308,7 +327,7 @@ fn cli_and_db_vertical_slice_and_idempotency() {
     assert!(!lib["analyses"].as_array().unwrap().is_empty());
     assert!(!lib["papers"].as_array().unwrap().is_empty());
 
-    // 11. topic rename & delete
+    // 11. topic rename moves report file & topic delete cleans up report file
     let renamed_slug = format!("{slug}-renamed");
     let renamed = run_thoth_json(
         &[
@@ -326,9 +345,15 @@ fn cli_and_db_vertical_slice_and_idempotency() {
     );
     assert_eq!(renamed["slug"], renamed_slug);
     assert_eq!(renamed["name"], "Renamed Topic");
+    let renamed_report = data_dir
+        .join("reports")
+        .join(format!("{renamed_slug}-{qid}.md"));
+    assert!(renamed_report.exists(), "renamed report file must exist");
+    assert!(!report_path.exists(), "old report file must be moved");
 
     let deleted = run_thoth_json(&["topic", "delete", "--slug", &renamed_slug], &db_url, &data_dir);
     assert_eq!(deleted["deleted_slug"], renamed_slug);
+    assert!(!renamed_report.exists(), "deleted topic must remove report file");
 }
 
 #[test]

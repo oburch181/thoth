@@ -17,12 +17,14 @@
       <label class="select-group">
         <span>Topic</span>
         <select id="topicSelect"></select>
+        <button type="button" id="deleteTopicBtn" class="icon-btn hidden" title="Delete selected topic" aria-label="Delete selected topic">&times;</button>
       </label>
       <label class="select-group">
-        <span>Question</span>
+        <span>Prompt</span>
         <select id="questionSelect"></select>
       </label>
       <span id="questionStatus" class="badge muted">none</span>
+      <select id="versionSelect" class="version-select hidden" aria-label="Report version" title="Report version"></select>
     </div>
     <div class="topbar-right">
       <button type="button" id="newResearchBtn" class="btn">+ Deep Research</button>
@@ -41,7 +43,7 @@
     <section class="pane report-pane">
       <div class="pane-header report-header">
         <div>
-          <h1 id="questionTitle">Select a research question</h1>
+          <h1 id="questionTitle">Select a research prompt</h1>
           <p id="topicSubtitle" class="muted"></p>
         </div>
       </div>
@@ -56,13 +58,13 @@
 
       <div id="reportTab" class="tab-body active">
         <div id="reportContent" class="markdown-body empty-state">
-          Select a topic and research question above to view its synthesis report.
+          Select a topic and research prompt above to view its synthesis report.
         </div>
       </div>
 
       <div id="sourcesTab" class="tab-body">
         <div id="sourcesList" class="sources-list empty-state">
-          No papers linked to this question yet.
+          No papers linked to this research prompt yet.
         </div>
       </div>
 
@@ -75,7 +77,7 @@
       <div class="pane-header chat-header">
         <div>
           <h2>Quick Q&amp;A <span class="mode-tag">Existing DB</span></h2>
-          <p class="muted small">Answers from stored reports &amp; papers &middot; automatically searches active question &amp; library</p>
+          <p class="muted small">Answers from stored reports &amp; papers &middot; automatically searches active prompt &amp; library</p>
         </div>
       </div>
 
@@ -120,7 +122,7 @@
       <div class="modal-header">
         <div>
           <h2>Deep Research</h2>
-          <p class="muted small">Starts a new topic, new question, or extends existing research</p>
+          <p class="muted small">Starts a new topic, new research prompt, or extends existing research</p>
         </div>
         <button type="button" id="researchModalClose" class="btn secondary">Close</button>
       </div>

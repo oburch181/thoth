@@ -9,8 +9,8 @@ flowchart LR
     User[User] --> UI[thoth-ui<br/>Docker :3000]
     User -.->|Optional CLI| Hermes[Hermes Agent<br/>thoth-local / thoth-cloud]
 
-    UI -->|Start deep research| Bridge[hermes-bridge.py<br/>Host :9932]
-    Bridge -->|hermes -p ... -z| Hermes
+    UI -->|Start / stop deep research| Bridge[hermes-bridge.py<br/>Host :9932]
+    Bridge -->|hermes -p ... -m ... -z| Hermes
 
     subgraph Skills [Hermes Skills]
         Deep[research-workflow<br/>5-step deep research]
@@ -26,90 +26,117 @@ flowchart LR
     CLI -->|uvx docling| Data[./data<br/>PDFs, Markdown, Reports]
     CLI -->|SQLx| DB[(thoth-db<br/>PostgreSQL 17)]
 
-    UI -->|Read reports, analyses, chat context| DB
-    UI -->|Read primary-source Markdown & PDFs| Data
+    UI -->|Reports, analyses, chat, schema| DB
+    UI -->|Primary-source Markdown & PDFs| Data
+    UI -->|Playbooks & contract| Skills
 
     Hermes -.->|thoth-local| Llama[llama-server<br/>127.0.0.1:9931/v1]
     Hermes -.->|thoth-cloud| Gemini[Gemini API]
-    UI -.->|THOTH_LLM_PROVIDER=local default| Llama
-    UI -.->|THOTH_LLM_PROVIDER=gemini| Gemini
+    UI -.->|Topbar selector: local| Llama
+    UI -.->|Topbar selector: cloud| Gemini
 ```
 
-## Quickstart
+---
 
-### 1. Start PostgreSQL, the UI, and the Hermes bridge
+## Fresh Machine Setup
+
+### Prerequisites
+
+- **Docker** (Docker Desktop, OrbStack, or Colima)
+- **Rust / Cargo** (or Nix) to build the `thoth` CLI
+- **`uv` / `uvx`** for PDF-to-Markdown conversion (`uvx docling convert`)
+- **Hermes Agent CLI** (`hermes` on `PATH`; the interactive TUI is not required because `hermes-bridge.py` runs `hermes -z` headlessly)
+- **Inference backend**: local `llama-server` on `127.0.0.1:9931/v1` and/or a Gemini API key
+
+### 1. Build and install the `thoth` CLI
 
 ```bash
+cargo build --release --manifest-path cli/Cargo.toml
+mkdir -p ~/.local/bin
+ln -sfn "$(pwd)/cli/target/release/thoth" ~/.local/bin/thoth
+```
+
+Ensure `~/.local/bin` is on your `PATH`.
+
+### 2. Configure `.env` and start the stack
+
+```bash
+cp -n .env.example .env
 ./scripts/start.sh
 ```
 
-- PostgreSQL (`thoth-db`) runs on `127.0.0.1:5432`.
-- Web UI (`thoth-ui`) runs on `http://127.0.0.1:3000`.
-- Host bridge (`scripts/hermes-bridge.py`) runs on `127.0.0.1:9932` so **+ New Deep Research** in the UI can launch Hermes.
-- To stop everything: `./scripts/stop.sh`.
+`./scripts/start.sh` starts:
+- `thoth-db` (PostgreSQL 17) on `127.0.0.1:5432`
+- `thoth-ui` on `http://127.0.0.1:3000`
+- `scripts/hermes-bridge.py` on `127.0.0.1:9932` (persisting job state in `/tmp/thoth-hermes-jobs/jobs.json`)
 
-### 2. Apply database migrations
+To stop everything (preserving the PostgreSQL volume):
+
+```bash
+./scripts/stop.sh
+```
+
+### 3. Apply database migrations
 
 ```bash
 thoth db migrate
 ```
 
-### 3. Link Hermes profiles (if not already linked)
+### 4. Link Hermes profiles
 
 ```bash
 ./scripts/link-profile.sh
 ```
 
-This links `hermes/config.local.yaml`, `hermes/config.cloud.yaml`, `hermes/soul.md`, and `skills/` into `~/.hermes/profiles/thoth-local` and `~/.hermes/profiles/thoth-cloud`.
+This symlinks `hermes/config.{local,cloud}.yaml`, `hermes/soul.md` (`SOUL.md`), and each skill folder (`skills/research-workflow`, `skills/shallow-research`) into `~/.hermes/profiles/thoth-local` and `~/.hermes/profiles/thoth-cloud`.
+
+If using `thoth-cloud`, set `GEMINI_API_KEY` in `~/.hermes/profiles/thoth-cloud/.env` (for Hermes) and in `.env` (for `thoth-ui`).
 
 ---
 
-## Running Deep Research (Hermes)
+## Using Thoth
 
-- **Local (`llama-server` on `127.0.0.1:9931`)**:
-  ```bash
-  hermes -p thoth-local
-  ```
-  Override the model per session with `-m <model-name>`, or edit `hermes/config.local.yaml`.
+### Web UI (`http://127.0.0.1:3000`)
 
-- **Cloud (`gemini-2.5-pro`)**:
-  ```bash
-  hermes -p thoth-cloud
-  ```
+- **Topbar selectors**: Pick a **Topic**, **Prompt**, **Report Version** (when multiple versions exist), and the shared **Profile & Model** (`local` or `cloud (Gemini)`), which applies to both **+ Deep Research** and **Quick Q&A** and persists in `localStorage`.
+- **+ Deep Research**: Enter any research prompt. The router checks existing topics/prompts (via the active LLM with keyword fallback) to decide whether to extend an existing prompt, add a prompt to an existing topic, or create a new topic (editable inline before launch). Active runs show a 5-step progress bar, recent paper updates, a live auto-scrolling log drawer, and a **Stop** button.
+- **Report & Primary Sources tabs**: View the rendered Markdown report with clickable `[paper:<uuid>]` citations that open paper metadata, structured analyses, converted Markdown, and PDFs.
+- **Schema & Playbook tab**: View the live `research-workflow` / `shallow-research` playbooks, `SOUL.md` contract, and PostgreSQL schema.
+- **Quick Q&A (Existing DB)**: Ask questions answered strictly from stored reports, analyses, and papers without starting deep research.
 
-Hermes follows `skills/research-workflow/SKILL.md` for new research (discovery, PDF fetch/conversion via `uvx docling`, structured analysis, and synthesis report) and `skills/shallow-research/SKILL.md` for answering questions directly from existing database records.
+### Swapping the UI default LLM via Docker Compose
 
----
-
-## Running the UI and Swapping the Chat Backend
-
-Open `http://127.0.0.1:3000` in your browser to:
-- Click **+ New Deep Research** to launch a Hermes `research-workflow` run (`thoth-local` or `thoth-cloud`) and watch live progress from PostgreSQL.
-- Select a **Topic** and **Research Question** to read the rendered synthesis report, with `[paper:<uuid>]` citations linked directly to the primary source (metadata, structured analysis, converted Markdown, and PDF).
-- Ask questions in the **Quick Q&A (Existing DB)** chat panel scoped to the current question or the entire library without starting deep research.
-
-The UI chat defaults to your local `llama-server` (`http://host.docker.internal:9931/v1`). To swap to Gemini with a single launch command:
+The UI defaults to local `llama-server` (`http://host.docker.internal:9931/v1`). You can switch models live in the topbar, or change the container default:
 
 ```bash
 THOTH_LLM_PROVIDER=gemini GEMINI_API_KEY="your-key" docker compose up -d ui
 ```
 
-To switch back to `llama-server`:
+Switch back to local:
 
 ```bash
 THOTH_LLM_PROVIDER=local docker compose up -d ui
 ```
 
-Optional overrides for either mode:
-- `THOTH_LLM_MODEL` (defaults to `Qwen3.8-27B-UD-Q8_K_XL` for `local`, `gemini-2.5-pro` for `gemini`)
-- `THOTH_LLM_BASE_URL` (defaults to `http://host.docker.internal:9931/v1` for `local`)
+Optional overrides: `THOTH_LLM_MODEL` and `THOTH_LLM_BASE_URL`.
+
+### Running Hermes directly in a terminal (optional)
+
+```bash
+hermes -p thoth-local
+# or
+hermes -p thoth-cloud
+```
 
 ---
 
 ## Verification and Tests
 
-Run the self-contained CLI unit and integration test suite (uses a temporary PostgreSQL 17 instance on port `55433`):
-
-```bash
-./scripts/test-integration.sh
-```
+1. **CLI unit + PostgreSQL 17 integration tests**:
+   ```bash
+   ./scripts/test-integration.sh
+   ```
+2. **UI & bridge unit tests**:
+   ```bash
+   docker run --rm -v "$(pwd)":/repo -w /repo thoth-ui python3 -m unittest discover -s ui/tests -v
+   ```
