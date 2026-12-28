@@ -1,0 +1,21 @@
+# Hermes Agent profile for cloud Gemini inference.
+
+model:
+  provider: gemini
+  default: gemini-2.5-pro
+  context_length: 1048576
+  temperature: 0.2
+
+fallback_model:
+  provider: gemini
+  model: gemini-2.5-flash
+
+delegation:
+  max_concurrent_subagents: 6
+_default_plugins_installed:
+  - google
+  - hermes-mobile-app-connector
+  - qqbot
+  - weixin
+_left_core_installed:
+  - google

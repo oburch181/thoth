@@ -1,0 +1,893 @@
+const state = {
+  topics: [],
+  questions: [],
+  currentQuestionId: null,
+  currentQuestion: null,
+  paperTitleMap: {},
+  chatHistory: [],
+  activeJobs: [],
+  pollTimer: null,
+  showLog: false,
+  routeDecision: null,
+  routeTimer: null,
+  forceNew: false,
+  pendingJobStartedAt: null,
+  modelsByProfile: {
+    "thoth-local": ["Qwen3.8-27B-UD-Q8_K_XL"],
+    "thoth-cloud": ["gemini-2.5-pro", "gemini-2.5-flash"],
+  },
+};
+
+const els = {
+  topicSelect: document.getElementById("topicSelect"),
+  questionSelect: document.getElementById("questionSelect"),
+  questionStatus: document.getElementById("questionStatus"),
+  questionTitle: document.getElementById("questionTitle"),
+  topicSubtitle: document.getElementById("topicSubtitle"),
+  liveProgress: document.getElementById("liveProgress"),
+  reportContent: document.getElementById("reportContent"),
+  sourcesList: document.getElementById("sourcesList"),
+  sourceCount: document.getElementById("sourceCount"),
+  systemContent: document.getElementById("systemContent"),
+  activeProfile: document.getElementById("activeProfile"),
+  activeModel: document.getElementById("activeModel"),
+  bridgeDot: document.getElementById("bridgeDot"),
+  newResearchBtn: document.getElementById("newResearchBtn"),
+  researchModal: document.getElementById("researchModal"),
+  researchModalBackdrop: document.getElementById("researchModalBackdrop"),
+  researchModalClose: document.getElementById("researchModalClose"),
+  researchForm: document.getElementById("researchForm"),
+  resPrompt: document.getElementById("resPrompt"),
+  routePreview: document.getElementById("routePreview"),
+  resTargetPapers: document.getElementById("resTargetPapers"),
+  resModelSummary: document.getElementById("resModelSummary"),
+  resSubmitBtn: document.getElementById("resSubmitBtn"),
+  researchError: document.getElementById("researchError"),
+  chatMessages: document.getElementById("chatMessages"),
+  chatForm: document.getElementById("chatForm"),
+  chatInput: document.getElementById("chatInput"),
+  chatSend: document.getElementById("chatSend"),
+  sourceModal: document.getElementById("sourceModal"),
+  modalBackdrop: document.getElementById("modalBackdrop"),
+  modalClose: document.getElementById("modalClose"),
+  modalTitle: document.getElementById("modalTitle"),
+  modalMeta: document.getElementById("modalMeta"),
+  modalBody: document.getElementById("modalBody"),
+  modalPdfLink: document.getElementById("modalPdfLink"),
+};
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderInlineMarkdown(text) {
+  let out = escapeHtml(text);
+  out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  out = out.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    '<a href="$2" target="_blank" rel="noopener">$1</a>'
+  );
+  out = out.replace(/\[paper:([0-9a-fA-F-]{36})\]/g, (_, pid) => {
+    const fullTitle = state.paperTitleMap[pid] || pid;
+    const shortTitle = state.paperTitleMap[pid]
+      ? state.paperTitleMap[pid].slice(0, 28) + (state.paperTitleMap[pid].length > 28 ? "..." : "")
+      : pid.slice(0, 8);
+    return `<button type="button" class="cite-btn" data-paper-id="${pid}" title="${escapeHtml(fullTitle)}">${escapeHtml(shortTitle)}</button>`;
+  });
+  return out;
+}
+
+function renderTable(lines) {
+  const parseRow = (line) =>
+    line
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((cell) => cell.trim());
+
+  const headers = parseRow(lines[0]);
+  const rows = lines.slice(2).map(parseRow);
+  const thead = `<thead><tr>${headers.map((h) => `<th>${renderInlineMarkdown(h)}</th>`).join("")}</tr></thead>`;
+  const tbody = `<tbody>${rows
+    .map((r) => `<tr>${r.map((c) => `<td>${renderInlineMarkdown(c)}</td>`).join("")}</tr>`)
+    .join("")}</tbody>`;
+  return `<div class="table-wrap"><table>${thead}${tbody}</table></div>`;
+}
+
+function renderMarkdown(md) {
+  if (!md) return "";
+  const lines = md.replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Fenced code blocks
+    if (line.trim().startsWith("```")) {
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      i += 1;
+      out.push(`<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^\s*(?:---|\*\*\*|___)\s*$/.test(line)) {
+      out.push("<hr />");
+      i += 1;
+      continue;
+    }
+
+    // Headings h1-h4
+    const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      out.push(`<h${level}>${renderInlineMarkdown(hMatch[2])}</h${level}>`);
+      i += 1;
+      continue;
+    }
+
+    // Markdown table
+    if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+    ) {
+      const tableLines = [line, lines[i + 1]];
+      i += 2;
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") {
+        tableLines.push(lines[i]);
+        i += 1;
+      }
+      out.push(renderTable(tableLines));
+      continue;
+    }
+
+    // Blockquote
+    if (line.trim().startsWith("> ")) {
+      const quoteLines = [];
+      while (i < lines.length && lines[i].trim().startsWith("> ")) {
+        quoteLines.push(lines[i].trim().slice(2));
+        i += 1;
+      }
+      out.push(`<blockquote>${quoteLines.map(renderInlineMarkdown).join("<br />")}</blockquote>`);
+      continue;
+    }
+
+    // Unordered list
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(`<li>${renderInlineMarkdown(lines[i].replace(/^\s*[-*]\s+/, ""))}</li>`);
+        i += 1;
+      }
+      out.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+
+    // Ordered list
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(`<li>${renderInlineMarkdown(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`);
+        i += 1;
+      }
+      out.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+
+    // Blank line
+    if (line.trim() === "") {
+      i += 1;
+      continue;
+    }
+
+    // Paragraph (collect consecutive plain lines)
+    const paraLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() !== "" &&
+      !lines[i].trim().startsWith("```") &&
+      !/^#{1,4}\s+/.test(lines[i]) &&
+      !/^\s*(?:---|\*\*\*|___)\s*$/.test(lines[i]) &&
+      !lines[i].trim().startsWith("> ") &&
+      !/^\s*[-*]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i])
+    ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    out.push(`<p>${paraLines.map(renderInlineMarkdown).join("<br />")}</p>`);
+  }
+
+  return out.join("\n");
+}
+
+async function fetchJson(url, opts) {
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+async function loadHealth() {
+  try {
+    const data = await fetchJson("/api/health");
+    const llm = data.llm || {};
+    els.bridgeDot.className = `bridge-dot ${data.bridge_connected ? "ok" : "off"}`;
+    els.bridgeDot.title = data.bridge_connected
+      ? "Hermes bridge: ready"
+      : "Hermes bridge: offline (start with ./scripts/start.sh)";
+    if (llm.provider === "gemini") {
+      els.activeProfile.value = "thoth-cloud";
+    } else {
+      els.activeProfile.value = "thoth-local";
+    }
+    await loadResearchModels(llm.model);
+  } catch (err) {
+    els.bridgeDot.className = "bridge-dot off";
+  }
+}
+
+async function loadTopics() {
+  state.topics = await fetchJson("/api/topics");
+  els.topicSelect.innerHTML = "";
+  if (!state.topics.length) {
+    els.topicSelect.innerHTML = '<option value="">No topics yet</option>';
+    await loadQuestions("");
+    return;
+  }
+  for (const t of state.topics) {
+    const opt = document.createElement("option");
+    opt.value = t.id;
+    opt.textContent = `${t.name} (${t.question_count})`;
+    els.topicSelect.appendChild(opt);
+  }
+  await loadQuestions(state.topics[0].id);
+}
+
+async function loadQuestions(topicId) {
+  const url = topicId ? `/api/questions?topic_id=${encodeURIComponent(topicId)}` : "/api/questions";
+  state.questions = await fetchJson(url);
+  els.questionSelect.innerHTML = "";
+  if (!state.questions.length) {
+    els.questionSelect.innerHTML = '<option value="">No questions</option>';
+    state.currentQuestionId = null;
+    state.currentQuestion = null;
+    els.questionTitle.textContent = "No research questions in this topic";
+    els.topicSubtitle.textContent = "";
+    els.questionStatus.textContent = "none";
+    els.questionStatus.className = "badge muted";
+    els.reportContent.innerHTML = "Run deep research via Hermes to populate this topic.";
+    els.sourcesList.innerHTML = "No papers linked yet.";
+    els.sourceCount.textContent = "0";
+    return;
+  }
+  for (const q of state.questions) {
+    const opt = document.createElement("option");
+    opt.value = q.id;
+    opt.textContent = q.question.length > 72 ? `${q.question.slice(0, 72)}...` : q.question;
+    els.questionSelect.appendChild(opt);
+  }
+  await loadQuestionDetail(state.questions[0].id);
+}
+
+async function loadQuestionDetail(questionId) {
+  state.currentQuestionId = questionId;
+  state.chatHistory = [];
+  const data = await fetchJson(`/api/questions/${encodeURIComponent(questionId)}`);
+  const q = data.question;
+  state.currentQuestion = q;
+  const papers = data.papers || [];
+
+  state.paperTitleMap = {};
+  for (const p of papers) {
+    state.paperTitleMap[p.id] = p.title;
+  }
+
+  els.questionTitle.textContent = q.question;
+  els.topicSubtitle.textContent = `${q.topic_name} (${q.topic_slug})`;
+  els.questionStatus.textContent = q.status;
+  els.questionStatus.className = `badge ${q.status}`;
+
+  await renderLiveProgress(q, papers);
+
+  if (data.report && data.report.content_md) {
+    els.reportContent.classList.remove("empty-state");
+    els.reportContent.innerHTML = renderMarkdown(data.report.content_md);
+  } else {
+    els.reportContent.classList.add("empty-state");
+    els.reportContent.innerHTML =
+      "No synthesis report saved yet for this question. Check the Primary Sources tab or run Hermes to complete synthesis.";
+  }
+
+  els.sourceCount.textContent = String(papers.length);
+  if (!papers.length) {
+    els.sourcesList.classList.add("empty-state");
+    els.sourcesList.innerHTML = "No papers linked to this question yet.";
+  } else {
+    els.sourcesList.classList.remove("empty-state");
+    els.sourcesList.innerHTML = papers
+      .map(
+        (p) => `
+      <div class="source-card">
+        <div>
+          <h3>${escapeHtml(p.title)}</h3>
+          <div class="muted small">
+            ${p.published_year || "n.d."} &middot; status: <strong>${escapeHtml(p.link_status)}</strong>
+            ${p.doi ? ` &middot; DOI: ${escapeHtml(p.doi)}` : ""}
+            ${p.arxiv_id ? ` &middot; arXiv: ${escapeHtml(p.arxiv_id)}` : ""}
+          </div>
+          ${p.relevance_note ? `<div class="muted small">${escapeHtml(p.relevance_note)}</div>` : ""}
+        </div>
+        <button type="button" class="btn secondary" data-paper-id="${p.id}">View Source</button>
+      </div>`
+      )
+      .join("");
+  }
+}
+
+async function openPaperModal(paperId) {
+  els.modalTitle.textContent = "Loading primary source...";
+  els.modalMeta.textContent = "";
+  els.modalBody.innerHTML = "";
+  els.modalPdfLink.classList.add("hidden");
+  els.sourceModal.classList.remove("hidden");
+
+  try {
+    const qParam = state.currentQuestionId ? `?question_id=${encodeURIComponent(state.currentQuestionId)}` : "";
+    const data = await fetchJson(`/api/papers/${encodeURIComponent(paperId)}${qParam}`);
+    const p = data.paper;
+    const a = data.analysis;
+
+    els.modalTitle.textContent = p.title;
+    const authors = Array.isArray(p.authors) ? p.authors.join(", ") : "";
+    els.modalMeta.textContent = [p.published_year, authors, p.doi ? `DOI: ${p.doi}` : "", p.arxiv_id ? `arXiv: ${p.arxiv_id}` : ""]
+      .filter(Boolean)
+      .join(" | ");
+
+    if (data.has_pdf) {
+      els.modalPdfLink.href = `/api/papers/${encodeURIComponent(paperId)}/pdf`;
+      els.modalPdfLink.classList.remove("hidden");
+    }
+
+    const parts = [];
+    if (a) {
+      parts.push(`
+        <div class="source-section">
+          <h4>Structured Summary</h4>
+          <p>${escapeHtml(a.summary)}</p>
+        </div>
+        <div class="source-section">
+          <h4>Notes</h4>
+          <pre class="source-pre">${escapeHtml(JSON.stringify(a.notes, null, 2))}</pre>
+        </div>
+        <div class="source-section">
+          <h4>Extracted Citations</h4>
+          <pre class="source-pre">${escapeHtml(JSON.stringify(a.citations, null, 2))}</pre>
+        </div>
+      `);
+    }
+    if (p.abstract_text) {
+      parts.push(`
+        <div class="source-section">
+          <h4>Abstract</h4>
+          <p>${escapeHtml(p.abstract_text)}</p>
+        </div>
+      `);
+    }
+    if (data.md_content) {
+      parts.push(`
+        <div class="source-section">
+          <h4>Converted Primary Source (Markdown)</h4>
+          <pre class="source-pre">${escapeHtml(data.md_content)}</pre>
+        </div>
+      `);
+    }
+    els.modalBody.innerHTML = parts.join("") || '<p class="muted">No extracted content stored for this paper yet.</p>';
+  } catch (err) {
+    els.modalTitle.textContent = "Error loading paper";
+    els.modalBody.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+function appendChatMessage(role, content, isHtml = false) {
+  const div = document.createElement("div");
+  div.className = `msg ${role}`;
+  if (isHtml) {
+    div.innerHTML = content;
+  } else {
+    div.textContent = content;
+  }
+  els.chatMessages.appendChild(div);
+  els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
+}
+
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-paper-id]");
+  if (btn) {
+    openPaperModal(btn.getAttribute("data-paper-id"));
+    return;
+  }
+  const tab = e.target.closest(".tab");
+  if (tab) {
+    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+    document.querySelectorAll(".tab-body").forEach((b) => b.classList.remove("active"));
+    tab.classList.add("active");
+    document.getElementById(`${tab.dataset.tab}Tab`).classList.add("active");
+    if (tab.dataset.tab === "system") {
+      loadSystemInfo();
+    }
+  }
+});
+
+els.topicSelect.addEventListener("change", () => loadQuestions(els.topicSelect.value));
+els.questionSelect.addEventListener("change", () => {
+  if (els.questionSelect.value) loadQuestionDetail(els.questionSelect.value);
+});
+els.modalClose.addEventListener("click", () => els.sourceModal.classList.add("hidden"));
+els.modalBackdrop.addEventListener("click", () => els.sourceModal.classList.add("hidden"));
+
+els.chatForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = els.chatInput.value.trim();
+  if (!text) return;
+
+  els.chatInput.value = "";
+  els.chatSend.disabled = true;
+  appendChatMessage("user", text);
+  state.chatHistory.push({ role: "user", content: text });
+
+  try {
+    const res = await fetchJson("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        question_id: state.currentQuestionId,
+        scope: "auto",
+        provider: els.activeProfile.value === "thoth-cloud" ? "gemini" : "local",
+        model: els.activeModel.value || null,
+        messages: state.chatHistory,
+      }),
+    });
+    state.chatHistory.push({ role: "assistant", content: res.reply });
+    appendChatMessage("assistant", renderMarkdown(res.reply), true);
+  } catch (err) {
+    appendChatMessage("assistant", `Error: ${err.message}`);
+  } finally {
+    els.chatSend.disabled = false;
+  }
+});
+
+async function loadSystemInfo() {
+  try {
+    const data = await fetchJson("/api/system");
+    const tablesHtml = (data.tables || [])
+      .map(
+        (t) => `
+      <div class="schema-card">
+        <div class="schema-card-header">
+          <span>${escapeHtml(t.name)}</span>
+          <span class="muted small">${t.row_count} rows</span>
+        </div>
+        <table>
+          <thead><tr><th>Column</th><th>Type</th><th>Nullable</th></tr></thead>
+          <tbody>
+            ${t.columns
+              .map(
+                (c) => `
+              <tr>
+                <td><code>${escapeHtml(c.name)}</code></td>
+                <td class="muted">${escapeHtml(c.type)}</td>
+                <td class="muted">${c.nullable ? "yes" : "no"}</td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>`
+      )
+      .join("");
+
+    const playbooksHtml = (data.playbooks || [])
+      .map(
+        (p) => `
+      <div class="playbook-card">
+        <div class="playbook-header">
+          <h3>${escapeHtml(p.title)}</h3>
+          <code class="muted small">${escapeHtml(p.path)}</code>
+        </div>
+        <div class="markdown-body">${renderMarkdown(p.content_md)}</div>
+      </div>`
+      )
+      .join("");
+
+    els.systemContent.classList.remove("empty-state");
+    els.systemContent.innerHTML = `
+      <div class="system-section">
+        <h2>Hermes Playbooks &amp; Contract</h2>
+        ${playbooksHtml}
+      </div>
+      <div class="system-section">
+        <h2>PostgreSQL Schema</h2>
+        <div class="schema-grid">${tablesHtml}</div>
+      </div>
+    `;
+  } catch (err) {
+    els.systemContent.innerHTML = `<p class="muted">Error loading system info: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+loadHealth();
+loadTopics();
+
+async function renderLiveProgress(question, papers) {
+  let jobs = [];
+  try {
+    jobs = await fetchJson("/api/research/jobs");
+  } catch (_) {
+    jobs = [];
+  }
+  state.activeJobs = jobs;
+  const runningJobs = jobs.filter((j) => j.status === "running");
+  const matchingJob = jobs.find(
+    (j) =>
+      (j.question_id && j.question_id === question.id) ||
+      j.topic_slug === question.topic_slug ||
+      j.question.toLowerCase() === question.question.toLowerCase()
+  );
+
+  const isActiveQuestion = question && question.status !== "synthesized";
+  if (!isActiveQuestion && runningJobs.length === 0) {
+    els.liveProgress.classList.add("hidden");
+    stopPolling();
+    return;
+  }
+
+  const counts = { discovered: 0, selected: 0, converted: 0, analyzed: 0 };
+  for (const p of papers) {
+    if (counts[p.link_status] !== undefined) counts[p.link_status] += 1;
+  }
+
+  let currentStep = 1;
+  if (question.status === "synthesized") {
+    currentStep = 5;
+  } else if (counts.analyzed > 0 && counts.selected === 0 && counts.converted === 0) {
+    currentStep = 5;
+  } else if (counts.converted > 0 || counts.analyzed > 0) {
+    currentStep = 4;
+  } else if (counts.selected > 0) {
+    currentStep = 3;
+  } else if (papers.length > 0) {
+    currentStep = 2;
+  }
+
+  const steps = [
+    { num: 1, label: "1. Register" },
+    { num: 2, label: "2. Discover" },
+    { num: 3, label: "3. Select" },
+    { num: 4, label: "4. Fetch & Analyze" },
+    { num: 5, label: "5. Synthesize" },
+  ];
+  const stepperHtml = `<div class="playbook-stepper">${steps
+    .map((s) => {
+      const cls = s.num < currentStep ? "done" : s.num === currentStep ? "active" : "";
+      return `<span class="step-pill ${cls}">${s.label}</span>`;
+    })
+    .join("")}</div>`;
+
+  const recentPapers = [...papers]
+    .filter((p) => p.updated_at)
+    .sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at))
+    .slice(0, 4);
+
+  const recentHtml = recentPapers.length
+    ? `<div class="recent-activity">
+        ${recentPapers
+          .map(
+            (p) => `
+          <div class="recent-item">
+            <span class="status-chip">${escapeHtml(p.link_status)}</span>
+            <button type="button" class="cite-btn" data-paper-id="${p.id}">${escapeHtml(p.title.slice(0, 72))}${p.title.length > 72 ? "..." : ""}</button>
+          </div>`
+          )
+          .join("")}
+      </div>`
+    : "";
+
+  let logHtml = "";
+  if (matchingJob && state.showLog) {
+    try {
+      const detail = await fetchJson(`/api/research/jobs/${encodeURIComponent(matchingJob.job_id)}`);
+      logHtml = `<pre class="log-drawer">${escapeHtml(detail.log_tail || "Hermes is working... live agent log will stream here.")}</pre>`;
+    } catch (_) {
+      logHtml = "";
+    }
+  }
+
+  const activeBanner = runningJobs.length
+    ? `<span class="progress-title"><span class="spinner" aria-hidden="true"></span><span><strong>Deep research running</strong> (${escapeHtml(runningJobs[0].profile)}: ${escapeHtml(runningJobs[0].topic_name)})</span></span>`
+    : `<span class="progress-title"><span class="spinner" aria-hidden="true"></span><span><strong>In progress</strong> (${escapeHtml(question.status)})</span></span>`;
+
+  els.liveProgress.classList.remove("hidden");
+  els.liveProgress.innerHTML = `
+    <div class="progress-row">
+      <div>${activeBanner}</div>
+      <div class="progress-steps">
+        <span>Discovered: <strong>${counts.discovered}</strong></span>
+        <span>Selected: <strong>${counts.selected}</strong></span>
+        <span>Converted: <strong>${counts.converted}</strong></span>
+        <span>Analyzed: <strong>${counts.analyzed}/${question.target_paper_count}</strong></span>
+        ${
+          matchingJob
+            ? `<button type="button" class="btn secondary" id="toggleLogBtn">${state.showLog ? "Hide Log" : "Show Log"}</button>`
+            : ""
+        }
+      </div>
+    </div>
+    ${stepperHtml}
+    ${recentHtml}
+    ${logHtml}
+  `;
+
+  const toggleBtn = document.getElementById("toggleLogBtn");
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", () => {
+      state.showLog = !state.showLog;
+      renderLiveProgress(question, papers);
+    });
+  }
+
+  startPolling();
+}
+
+function startPolling() {
+  if (state.pollTimer) return;
+  state.pollTimer = setInterval(async () => {
+    try {
+      const jobs = await fetchJson("/api/research/jobs");
+      const hasRunning = jobs.some((j) => j.status === "running");
+
+      if (state.pendingJobStartedAt) {
+        const allQuestions = await fetchJson("/api/questions");
+        const cutoff = state.pendingJobStartedAt - 10000;
+        const created = allQuestions.find(
+          (q) => new Date(q.created_at).getTime() >= cutoff
+        );
+        if (created) {
+          state.pendingJobStartedAt = null;
+          state.topics = await fetchJson("/api/topics");
+          els.topicSelect.innerHTML = "";
+          for (const t of state.topics) {
+            const opt = document.createElement("option");
+            opt.value = t.id;
+            opt.textContent = `${t.name} (${t.question_count})`;
+            els.topicSelect.appendChild(opt);
+          }
+          els.topicSelect.value = created.topic_id;
+          await loadQuestions(created.topic_id);
+          els.questionSelect.value = created.id;
+          await loadQuestionDetail(created.id);
+          return;
+        }
+      }
+
+      if (state.currentQuestionId) {
+        await loadQuestionDetail(state.currentQuestionId);
+      } else if (hasRunning) {
+        await loadTopics();
+      } else {
+        stopPolling();
+      }
+    } catch (_) {}
+  }, 4000);
+}
+
+function stopPolling() {
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+}
+
+function renderRoutePreview() {
+  const d = state.routeDecision;
+  if (!d) {
+    els.routePreview.classList.add("hidden");
+    return;
+  }
+
+  let label = "";
+  let toggleHtml = "";
+  if (d.action === "extend" && !state.forceNew) {
+    label = `<strong>Extending existing:</strong> ${escapeHtml(d.topic_name)} (${d.paper_count} papers)`;
+    toggleHtml = `<button type="button" class="btn secondary" id="routeOverrideBtn">Start new instead</button>`;
+  } else if (d.action === "new_question" || (d.action === "extend" && state.forceNew)) {
+    label = `<strong>New question under:</strong> ${escapeHtml(d.topic_name)}`;
+    if (d.action === "extend") {
+      toggleHtml = `<button type="button" class="btn secondary" id="routeOverrideBtn">Extend existing</button>`;
+    }
+  } else {
+    label = `<strong>New topic:</strong> <input type="text" id="routeTopicInput" class="inline-topic-input" value="${escapeHtml(d.topic_name)}" aria-label="New topic name" />`;
+  }
+
+  els.routePreview.classList.remove("hidden");
+  els.routePreview.innerHTML = `<div class="similar-item"><span>${label}</span>${toggleHtml}</div>`;
+
+  const topicInput = document.getElementById("routeTopicInput");
+  if (topicInput) {
+    topicInput.addEventListener("input", () => {
+      const val = topicInput.value.trim();
+      d.topic_name = val;
+      d.topic_slug = val
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+    });
+  }
+
+  const overrideBtn = document.getElementById("routeOverrideBtn");
+  if (overrideBtn) {
+    overrideBtn.addEventListener("click", () => {
+      state.forceNew = !state.forceNew;
+      renderRoutePreview();
+    });
+  }
+}
+
+async function updateRoutePreview() {
+  const text = els.resPrompt.value.trim();
+  if (text.length < 4) {
+    state.routeDecision = null;
+    renderRoutePreview();
+    return;
+  }
+  try {
+    state.routeDecision = await fetchJson("/api/research/route", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: text,
+        active_question_id: state.currentQuestionId,
+      }),
+    });
+    renderRoutePreview();
+  } catch (_) {}
+}
+
+function syncActiveModels(preferredModel = null) {
+  const profile = els.activeProfile.value;
+  const models = state.modelsByProfile[profile] || [];
+  els.activeModel.innerHTML = "";
+  for (const m of models) {
+    const opt = document.createElement("option");
+    opt.value = m;
+    opt.textContent = m;
+    els.activeModel.appendChild(opt);
+  }
+  if (preferredModel && models.includes(preferredModel)) {
+    els.activeModel.value = preferredModel;
+  }
+  if (els.resModelSummary) {
+    els.resModelSummary.textContent = `${profile} · ${els.activeModel.value || "default"}`;
+  }
+}
+
+async function loadResearchModels(preferredModel = null) {
+  try {
+    state.modelsByProfile = await fetchJson("/api/research/models");
+  } catch (_) {}
+  syncActiveModels(preferredModel);
+}
+
+function openResearchModal(presetExtend = false) {
+  els.researchError.classList.add("hidden");
+  state.forceNew = false;
+  syncActiveModels(els.activeModel.value);
+  if (presetExtend && state.currentQuestion) {
+    state.routeDecision = {
+      action: "extend",
+      topic_id: state.currentQuestion.topic_id,
+      topic_slug: state.currentQuestion.topic_slug,
+      topic_name: state.currentQuestion.topic_name,
+      question_id: state.currentQuestion.id,
+      question: state.currentQuestion.question,
+      paper_count: Object.keys(state.paperTitleMap).length,
+    };
+    renderRoutePreview();
+  } else {
+    state.routeDecision = null;
+    els.routePreview.classList.add("hidden");
+  }
+  els.researchModal.classList.remove("hidden");
+  els.resPrompt.focus();
+}
+
+els.resPrompt.addEventListener("input", () => {
+  if (state.routeDecision && state.routeDecision.pinned) return;
+  clearTimeout(state.routeTimer);
+  state.routeTimer = setTimeout(updateRoutePreview, 300);
+});
+
+els.activeProfile.addEventListener("change", () => syncActiveModels());
+els.activeModel.addEventListener("change", () => {
+  if (els.resModelSummary) {
+    els.resModelSummary.textContent = `${els.activeProfile.value} · ${els.activeModel.value || "default"}`;
+  }
+});
+els.newResearchBtn.addEventListener("click", () => openResearchModal(false));
+els.researchModalClose.addEventListener("click", () => els.researchModal.classList.add("hidden"));
+els.researchModalBackdrop.addEventListener("click", () => els.researchModal.classList.add("hidden"));
+
+els.researchForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  els.researchError.classList.add("hidden");
+  els.resSubmitBtn.disabled = true;
+
+  try {
+    const promptText = els.resPrompt.value.trim();
+    if (!promptText) {
+      throw new Error("Please enter what you want to research");
+    }
+
+    if (!state.routeDecision) {
+      await updateRoutePreview();
+    }
+    const d = state.routeDecision || {
+      action: "new_topic",
+      topic_name: "General Research",
+      topic_slug: null,
+      question_id: null,
+    };
+
+    const isExtend = d.action === "extend" && !state.forceNew;
+    const job = await fetchJson("/api/research/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        topic_name: d.topic_name,
+        topic_slug: d.topic_slug || null,
+        question_id: isExtend ? d.question_id : null,
+        question: isExtend ? d.question : promptText,
+        guidance: isExtend ? promptText : null,
+        target_papers: Number(els.resTargetPapers.value) || 5,
+        profile: els.activeProfile.value,
+        model: els.activeModel.value || null,
+      }),
+    });
+    els.researchModal.classList.add("hidden");
+    els.researchForm.reset();
+    state.routeDecision = null;
+    state.showLog = true;
+    if (!isExtend) {
+      state.pendingJobStartedAt = Date.now();
+    }
+    startPolling();
+    await loadHealth();
+    if (state.currentQuestionId) {
+      await loadQuestionDetail(state.currentQuestionId);
+    } else {
+      els.liveProgress.classList.remove("hidden");
+      els.liveProgress.innerHTML = `<div class="progress-row"><span class="progress-title"><span class="spinner" aria-hidden="true"></span><span><strong>Deep research started</strong> (${escapeHtml(job.profile)}: ${escapeHtml(job.topic_name)})</span></span></div>`;
+    }
+  } catch (err) {
+    els.researchError.textContent = err.message;
+    els.researchError.classList.remove("hidden");
+  } finally {
+    els.resSubmitBtn.disabled = false;
+  }
+});

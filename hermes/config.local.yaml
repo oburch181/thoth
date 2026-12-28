@@ -1,0 +1,24 @@
+# Hermes Agent profile for local llama-server inference (port 9931).
+# Start llama-server with: PORT=9931 HOST=127.0.0.1 ./start.sh
+
+model:
+  provider: custom
+  base_url: http://127.0.0.1:9931/v1
+  default: Qwen3.8-27B-UD-Q8_K_XL
+  api_key: not-needed
+  context_length: 65536
+  temperature: 0.2
+
+fallback_model:
+  provider: gemini
+  model: gemini-2.5-pro
+
+delegation:
+  max_concurrent_subagents: 2
+_default_plugins_installed:
+  - google
+  - hermes-mobile-app-connector
+  - qqbot
+  - weixin
+_left_core_installed:
+  - google

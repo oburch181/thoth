@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Thoth Research Viewer</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">T</span>
+      <span class="brand-name">Thoth</span>
+      <span class="brand-sub">Research Viewer</span>
+    </div>
+    <div class="controls">
+      <label class="select-group">
+        <span>Topic</span>
+        <select id="topicSelect"></select>
+      </label>
+      <label class="select-group">
+        <span>Question</span>
+        <select id="questionSelect"></select>
+      </label>
+      <span id="questionStatus" class="badge muted">none</span>
+    </div>
+    <div class="topbar-right">
+      <button type="button" id="newResearchBtn" class="btn">+ Deep Research</button>
+      <div class="model-bar" title="Used for both Quick Q&A and Deep Research">
+        <select id="activeProfile" aria-label="Active profile">
+          <option value="thoth-local">local</option>
+          <option value="thoth-cloud">cloud (Gemini)</option>
+        </select>
+        <select id="activeModel" aria-label="Active model"></select>
+        <span id="bridgeDot" class="bridge-dot" title="Hermes bridge status"></span>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="pane report-pane">
+      <div class="pane-header report-header">
+        <div>
+          <h1 id="questionTitle">Select a research question</h1>
+          <p id="topicSubtitle" class="muted"></p>
+        </div>
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="report">Report</button>
+        <button class="tab" data-tab="sources">Primary Sources (<span id="sourceCount">0</span>)</button>
+        <button class="tab" data-tab="system">Schema &amp; Playbook</button>
+      </div>
+
+      <div id="liveProgress" class="progress-banner hidden"></div>
+
+      <div id="reportTab" class="tab-body active">
+        <div id="reportContent" class="markdown-body empty-state">
+          Select a topic and research question above to view its synthesis report.
+        </div>
+      </div>
+
+      <div id="sourcesTab" class="tab-body">
+        <div id="sourcesList" class="sources-list empty-state">
+          No papers linked to this question yet.
+        </div>
+      </div>
+
+      <div id="systemTab" class="tab-body">
+        <div id="systemContent" class="empty-state">Loading schema and playbooks...</div>
+      </div>
+    </section>
+
+    <aside class="pane chat-pane">
+      <div class="pane-header chat-header">
+        <div>
+          <h2>Quick Q&amp;A <span class="mode-tag">Existing DB</span></h2>
+          <p class="muted small">Answers from stored reports &amp; papers &middot; automatically searches active question &amp; library</p>
+        </div>
+      </div>
+
+      <div id="chatMessages" class="chat-messages">
+        <div class="msg assistant">
+          Ask a question about the stored reports, analyses, or papers. Citations link directly to the primary source.
+        </div>
+      </div>
+
+      <form id="chatForm" class="chat-form">
+        <textarea
+          id="chatInput"
+          rows="2"
+          placeholder="Ask a question against existing research..."
+          required
+        ></textarea>
+        <button type="submit" id="chatSend">Ask</button>
+      </form>
+    </aside>
+  </main>
+
+  <div id="sourceModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="modalBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="modalTitle">Primary Source</h2>
+          <p id="modalMeta" class="muted small"></p>
+        </div>
+        <div class="modal-actions">
+          <a id="modalPdfLink" class="btn secondary hidden" target="_blank" rel="noopener">Open PDF</a>
+          <button id="modalClose" class="btn secondary">Close</button>
+        </div>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <div id="researchModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="researchModalBackdrop"></div>
+    <div class="modal-card modal-narrow">
+      <div class="modal-header">
+        <div>
+          <h2>Deep Research</h2>
+          <p class="muted small">Starts a new topic, new question, or extends existing research</p>
+        </div>
+        <button type="button" id="researchModalClose" class="btn secondary">Close</button>
+      </div>
+      <form id="researchForm" class="modal-body form-stack">
+        <label class="field">
+          <span>What do you want to research?</span>
+          <textarea id="resPrompt" rows="3" placeholder="Ask a new question or describe what to add to existing research..." required></textarea>
+        </label>
+
+        <div id="routePreview" class="similar-box hidden"></div>
+
+        <div class="field-row">
+          <label class="field">
+            <span id="resPapersLabel">Papers</span>
+            <input type="number" id="resTargetPapers" min="1" max="20" value="5" />
+          </label>
+          <div class="field">
+            <span>Profile &amp; Model</span>
+            <div id="resModelSummary" class="muted small" style="padding: 8px 0;"></div>
+          </div>
+        </div>
+        <div id="researchError" class="form-error hidden"></div>
+        <div class="form-actions">
+          <button type="submit" id="resSubmitBtn" class="btn">Launch Hermes Deep Research</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

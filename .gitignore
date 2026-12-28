@@ -1,0 +1,4 @@
+data/
+cli/target/
+.env
+.DS_Store

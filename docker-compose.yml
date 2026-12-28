@@ -1,0 +1,46 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    container_name: thoth-db
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: thoth_user
+      POSTGRES_DB: thoth
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U thoth_user -d thoth"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ui:
+    build:
+      context: ./ui
+    container_name: thoth-ui
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DATABASE_URL: postgresql://thoth_user:${POSTGRES_PASSWORD:-changeme}@db:5432/thoth
+      THOTH_DATA_DIR: /app/data
+      THOTH_LLM_PROVIDER: ${THOTH_LLM_PROVIDER:-local}
+      THOTH_LLM_BASE_URL: ${THOTH_LLM_BASE_URL:-}
+      THOTH_LLM_MODEL: ${THOTH_LLM_MODEL:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      THOTH_HERMES_BRIDGE_URL: ${THOTH_HERMES_BRIDGE_URL:-http://host.docker.internal:9932}
+    volumes:
+      - ./data:/app/data:ro
+      - ./skills:/app/skills:ro
+      - ./hermes/soul.md:/app/hermes/soul.md:ro
+
+volumes:
+  pgdata:
