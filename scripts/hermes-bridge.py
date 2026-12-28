@@ -88,7 +88,7 @@ def build_prompt(
             "Instructions:\n"
             "1. Do NOT run `thoth topic create` or `thoth question create`.\n"
             f"2. Run `thoth question status --id {question_id}` and `thoth question context --id {question_id}` first to see all existing papers and analyses.\n"
-            f"3. Search for and add {target_papers} new relevant papers not already analyzed for this question (`thoth search`, `thoth paper add --question-id {question_id}`, `thoth paper select`, `thoth paper fetch`, `thoth analysis save`).\n"
+            f"3. Check `thoth library search` for relevant papers already in the database before calling `thoth search` externally, then add and analyze {target_papers} additional papers not already analyzed for this question (`thoth paper add --question-id {question_id}`, `thoth paper select`, `thoth paper fetch`, `thoth analysis save`).\n"
             f"4. Load the updated `thoth question context --id {question_id}` and compile a cohesive, standalone Markdown report integrating all evidence into one unified narrative. Do not include meta-commentary about paper counts (e.g. '{target_papers} papers'), rounds, extensions, or revisions—write as a single authoritative synthesis answering the research question, then run `thoth report save --question-id {question_id}`."
         )
 
@@ -99,7 +99,7 @@ def build_prompt(
         f"- Target paper count: {target_papers}\n\n"
         "Instructions:\n"
         "1. First run `thoth topic list` and `thoth question list` to confirm whether an existing question already covers this request; if so, extend that `question_id` instead of creating a duplicate.\n"
-        "2. Otherwise, refine the user prompt into a crisp, focused academic research question, create a concise domain-named topic (if needed) and question, then execute all 5 steps through the `thoth` CLI and save a cohesive, standalone cited Markdown report."
+        "2. Otherwise, refine the user prompt into a crisp, focused academic research question, create a concise domain-named topic (if needed) and question, check `thoth library search` for existing papers in the database before searching externally with `thoth search`, then complete all 5 steps through the `thoth` CLI and save a cohesive, standalone cited Markdown report."
     )
 
 

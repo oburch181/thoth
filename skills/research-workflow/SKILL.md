@@ -38,9 +38,17 @@ Check current progress, `target_paper_count`, and per-paper status at any point:
 thoth question status --id <question_id>
 ```
 
-## Step 2: Discover and add candidate papers
+## Step 2: Check existing library, then discover candidate papers
 
-Search OpenAlex and arXiv through `thoth search`. You may supplement with web search when needed to locate DOIs, arXiv IDs, or direct PDF URLs.
+First search papers, analyses, and reports already stored in PostgreSQL so you reuse existing primary sources before searching externally:
+
+```bash
+thoth library search --query "<keywords>" --limit 15
+```
+
+If relevant papers already exist in the library, link them to the current `question_id` with `thoth paper add` (which deduplicates by DOI, arXiv ID, or title and preserves existing `md_path` files).
+
+Only after checking the local library, search OpenAlex and arXiv through `thoth search` to fill any remaining gaps up to `target_paper_count`. You may supplement with web search when needed to locate DOIs, arXiv IDs, or direct PDF URLs.
 
 ```bash
 thoth search \
