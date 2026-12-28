@@ -3,3 +3,5 @@ cli/target/
 .env
 .DS_Store
 hermes/*.lock
+__pycache__/
+*.pyc
