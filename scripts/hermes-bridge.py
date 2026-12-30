@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import threading
@@ -168,7 +169,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path == "/health":
-            self._send_json(200, {"status": "ok"})
+            hermes_path = shutil.which(
+                "hermes",
+                path=f"{Path.home() / '.local/bin'}:{os.environ.get('PATH', '')}",
+            )
+            self._send_json(
+                200,
+                {
+                    "status": "ok",
+                    "hermes_installed": bool(hermes_path),
+                },
+            )
             return
 
         if self.path == "/jobs":

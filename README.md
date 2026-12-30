@@ -65,7 +65,7 @@ cp -n .env.example .env
 ./scripts/start.sh
 ```
 
-`./scripts/start.sh` starts:
+`./scripts/start.sh` verifies `hermes`, `thoth`, and `uvx` are on `PATH` (pass `--ui-only` to start only the database and viewer without Hermes), then starts:
 - `thoth-db` (PostgreSQL 17) on `127.0.0.1:5432`
 - `thoth-ui` on `http://127.0.0.1:3000`
 - `scripts/hermes-bridge.py` on `127.0.0.1:9932` (persisting job state in `/tmp/thoth-hermes-jobs/jobs.json`)
