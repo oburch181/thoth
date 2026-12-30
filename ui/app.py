@@ -90,7 +90,9 @@ async def health() -> dict[str, Any]:
     try:
         async with httpx.AsyncClient(timeout=1.5) as client:
             r = await client.get(f"{HERMES_BRIDGE_URL}/health")
-            bridge_ok = r.status_code == 200
+            if r.status_code == 200:
+                payload = r.json()
+                bridge_ok = bool(payload.get("hermes_installed", True))
     except Exception:
         bridge_ok = False
 
