@@ -39,6 +39,21 @@ pub enum TopicCommand {
     },
     /// List all research topics
     List,
+    /// List papers associated with a topic
+    Papers {
+        #[arg(long)]
+        slug: String,
+    },
+}
+
+#[derive(Debug, Serialize, FromRow)]
+struct TopicPaperSummary {
+    paper_id: Uuid,
+    title: String,
+    published_year: Option<i32>,
+    doi: Option<String>,
+    arxiv_id: Option<String>,
+    status: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -67,6 +82,8 @@ pub async fn run(cmd: TopicCommand) -> Result<()> {
             name,
             description,
         } => {
+            let mut tx = pool.begin().await.context("failed to start transaction")?;
+
             let topic: Topic = sqlx::query_as(
                 r#"
                 INSERT INTO topics (slug, name, description)
@@ -80,10 +97,30 @@ pub async fn run(cmd: TopicCommand) -> Result<()> {
             .bind(&slug)
             .bind(&name)
             .bind(&description)
-            .fetch_one(&pool)
+            .fetch_one(&mut *tx)
             .await
             .context("failed to create or update topic")?;
 
+            let overview_prompt = format!(
+                "Overview: What are the core concepts, key findings, methods, and open questions in {}?",
+                topic.name
+            );
+            sqlx::query(
+                r#"
+                INSERT INTO research_questions (topic_id, question, status, target_paper_count, is_overview)
+                SELECT $1, $2, 'open', 5, true
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM research_questions WHERE topic_id = $1 AND is_overview = true
+                )
+                "#,
+            )
+            .bind(topic.id)
+            .bind(&overview_prompt)
+            .execute(&mut *tx)
+            .await
+            .context("failed to ensure default overview prompt for topic")?;
+
+            tx.commit().await.context("failed to commit topic create")?;
             print_json(&topic)
         }
         TopicCommand::Rename {
@@ -238,6 +275,33 @@ pub async fn run(cmd: TopicCommand) -> Result<()> {
             .context("failed to list topics")?;
 
             print_json(&topics)
+        }
+        TopicCommand::Papers { slug } => {
+            let papers: Vec<TopicPaperSummary> = sqlx::query_as(
+                r#"
+                SELECT DISTINCT ON (p.id)
+                       p.id AS paper_id,
+                       p.title,
+                       p.published_year,
+                       p.doi,
+                       p.arxiv_id,
+                       COALESCE(tp.status, qp.status) AS status
+                FROM papers p
+                LEFT JOIN topic_papers tp ON tp.paper_id = p.id
+                LEFT JOIN topics t1 ON t1.id = tp.topic_id
+                LEFT JOIN question_papers qp ON qp.paper_id = p.id
+                LEFT JOIN research_questions rq ON rq.id = qp.question_id
+                LEFT JOIN topics t2 ON t2.id = rq.topic_id
+                WHERE t1.slug = $1 OR t2.slug = $1
+                ORDER BY p.id, p.published_year DESC NULLS LAST, p.title ASC
+                "#,
+            )
+            .bind(&slug)
+            .fetch_all(&pool)
+            .await
+            .context("failed to list papers for topic")?;
+
+            print_json(&papers)
         }
     }
 }

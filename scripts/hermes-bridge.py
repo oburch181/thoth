@@ -75,7 +75,22 @@ def build_prompt(
     target_papers: int,
     question_id: str | None = None,
     guidance: str | None = None,
+    action: str | None = None,
 ) -> str:
+    if action == "refresh_topic":
+        guidance_line = f"- Focus / guidance: {guidance}\n" if guidance else ""
+        return (
+            "Run the library-refresh skill for the following topic.\n"
+            f"- Topic slug: {topic_slug}\n"
+            f"- Topic name: {topic_name}\n"
+            f"- Target new papers to discover: {target_papers}\n"
+            f"{guidance_line}\n"
+            "Instructions:\n"
+            f"1. Inspect `thoth topic papers --slug {topic_slug}` and `thoth question list --topic {topic_slug}`.\n"
+            f"2. Search for {target_papers} new relevant papers and add them at the topic level (`thoth paper add --topic {topic_slug}`).\n"
+            "3. Update any relevant existing prompts (including the topic Overview) with the new papers, save updated standalone reports, and record a summary via `thoth change log`."
+        )
+
     if question_id:
         guidance_line = f"- Additional focus / guidance: {guidance}\n" if guidance else ""
         return (
@@ -288,6 +303,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         question_id = str(data.get("question_id") or "").strip() or None
         guidance = str(data.get("guidance") or "").strip() or None
         model = str(data.get("model") or "").strip() or None
+        action = str(data.get("action") or "").strip() or None
 
         try:
             target_papers = max(1, min(20, int(data.get("target_papers") or 5)))
@@ -304,15 +320,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
             target_papers,
             question_id=question_id,
             guidance=guidance,
+            action=action,
         )
 
+        skill_name = "library-refresh" if action == "refresh_topic" else "research-workflow"
         cmd = [
             "hermes",
             "-p",
             profile,
             "--yolo",
             "--skills",
-            "research-workflow",
+            skill_name,
             "--in",
             str(REPO_ROOT),
         ]

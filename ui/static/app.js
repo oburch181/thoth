@@ -31,6 +31,8 @@ const els = {
   reportContent: document.getElementById("reportContent"),
   sourcesList: document.getElementById("sourcesList"),
   sourceCount: document.getElementById("sourceCount"),
+  changesList: document.getElementById("changesList"),
+  changeCount: document.getElementById("changeCount"),
   systemContent: document.getElementById("systemContent"),
   activeProfile: document.getElementById("activeProfile"),
   activeModel: document.getElementById("activeModel"),
@@ -292,7 +294,9 @@ async function loadQuestions(topicId) {
   for (const q of state.questions) {
     const opt = document.createElement("option");
     opt.value = q.id;
-    opt.textContent = q.question.length > 72 ? `${q.question.slice(0, 72)}...` : q.question;
+    const prefix = q.is_overview ? "[Overview] " : "";
+    const text = `${prefix}${q.question}`;
+    opt.textContent = text.length > 76 ? `${text.slice(0, 76)}...` : text;
     els.questionSelect.appendChild(opt);
   }
   await loadQuestionDetail(state.questions[0].id);
@@ -307,6 +311,7 @@ async function loadQuestionDetail(questionId, version = null) {
   state.currentQuestion = q;
   const papers = data.papers || [];
   const versions = data.versions || [];
+  const changes = data.changes || [];
 
   if (versions.length > 1) {
     els.versionSelect.innerHTML = versions
@@ -363,6 +368,70 @@ async function loadQuestionDetail(questionId, version = null) {
       )
       .join("");
   }
+
+  els.changeCount.textContent = String(changes.length);
+  if (!changes.length) {
+    els.changesList.classList.add("empty-state");
+    els.changesList.innerHTML = "No refresh or update changes logged for this topic yet.";
+  } else {
+    els.changesList.classList.remove("empty-state");
+    els.changesList.innerHTML = changes
+      .map(
+        (c) => `
+      <div class="source-card">
+        <div>
+          <h3>${escapeHtml(c.summary)}</h3>
+          <div class="muted small">
+            <span class="status-chip">${escapeHtml(c.change_type)}</span>
+            &middot; ${escapeHtml(new Date(c.created_at).toLocaleString())}
+          </div>
+        </div>
+      </div>`
+      )
+      .join("");
+  }
+}
+
+function renderStructuredValue(val) {
+  if (val === null || val === undefined) return '<span class="muted">None</span>';
+  if (Array.isArray(val)) {
+    if (!val.length) return '<span class="muted">None</span>';
+    return `<ul class="note-list">${val
+      .map((item) => `<li>${typeof item === "object" ? renderStructuredValue(item) : escapeHtml(String(item))}</li>`)
+      .join("")}</ul>`;
+  }
+  if (typeof val === "object") {
+    return Object.entries(val)
+      .map(
+        ([k, v]) => `
+      <div class="note-group">
+        <div class="note-key">${escapeHtml(k.replace(/_/g, " "))}</div>
+        <div>${renderStructuredValue(v)}</div>
+      </div>`
+      )
+      .join("");
+  }
+  return `<span>${escapeHtml(String(val))}</span>`;
+}
+
+function renderCitationsList(citations) {
+  if (!Array.isArray(citations) || !citations.length) {
+    return '<p class="muted">No extracted citations.</p>';
+  }
+  return `<div class="citation-cards">${citations
+    .map((c) => {
+      if (typeof c === "string") {
+        return `<div class="citation-card">${escapeHtml(c)}</div>`;
+      }
+      const claim = c.claim || c.quote || c.finding || JSON.stringify(c);
+      const loc = c.location || c.section || "";
+      return `
+        <div class="citation-card">
+          <div>${escapeHtml(claim)}</div>
+          ${loc ? `<span class="citation-loc">${escapeHtml(loc)}</span>` : ""}
+        </div>`;
+    })
+    .join("")}</div>`;
 }
 
 async function openPaperModal(paperId) {
@@ -394,15 +463,15 @@ async function openPaperModal(paperId) {
       parts.push(`
         <div class="source-section">
           <h4>Structured Summary</h4>
-          <p>${escapeHtml(a.summary)}</p>
+          <div class="source-summary-box">${escapeHtml(a.summary)}</div>
         </div>
         <div class="source-section">
           <h4>Notes</h4>
-          <pre class="source-pre">${escapeHtml(JSON.stringify(a.notes, null, 2))}</pre>
+          <div class="notes-grid">${renderStructuredValue(a.notes)}</div>
         </div>
         <div class="source-section">
           <h4>Extracted Citations</h4>
-          <pre class="source-pre">${escapeHtml(JSON.stringify(a.citations, null, 2))}</pre>
+          ${renderCitationsList(a.citations)}
         </div>
       `);
     }
@@ -417,8 +486,8 @@ async function openPaperModal(paperId) {
     if (data.md_content) {
       parts.push(`
         <div class="source-section">
-          <h4>Converted Primary Source (Markdown)</h4>
-          <pre class="source-pre">${escapeHtml(data.md_content)}</pre>
+          <h4>Converted Primary Source</h4>
+          <div class="source-md-box markdown-body">${renderMarkdown(data.md_content)}</div>
         </div>
       `);
     }
@@ -843,13 +912,16 @@ function renderRoutePreview() {
 
   let label = "";
   let toggleHtml = "";
-  if (d.action === "extend" && !state.forceNew) {
+  if (d.action === "refresh_topic" && !state.forceNew) {
+    label = `<strong>Refresh topic:</strong> ${escapeHtml(d.topic_name)} (find papers &amp; update existing prompts)`;
+    toggleHtml = `<button type="button" class="btn secondary" id="routeOverrideBtn">New prompt instead</button>`;
+  } else if (d.action === "extend" && !state.forceNew) {
     label = `<strong>Extending existing:</strong> ${escapeHtml(d.topic_name)} (${d.paper_count} papers)`;
     toggleHtml = `<button type="button" class="btn secondary" id="routeOverrideBtn">Start new instead</button>`;
-  } else if (d.action === "new_question" || (d.action === "extend" && state.forceNew)) {
+  } else if (d.action === "new_question" || ((d.action === "extend" || d.action === "refresh_topic") && state.forceNew)) {
     label = `<strong>New research prompt under:</strong> ${escapeHtml(d.topic_name)}`;
-    if (d.action === "extend") {
-      toggleHtml = `<button type="button" class="btn secondary" id="routeOverrideBtn">Extend existing</button>`;
+    if (d.action === "extend" || d.action === "refresh_topic") {
+      toggleHtml = `<button type="button" class="btn secondary" id="routeOverrideBtn">Use suggested</button>`;
     }
   } else {
     label = `<strong>New topic:</strong> <input type="text" id="routeTopicInput" class="inline-topic-input" value="${escapeHtml(d.topic_name)}" aria-label="New topic name" />`;
@@ -992,6 +1064,7 @@ els.researchForm.addEventListener("submit", async (e) => {
     };
 
     const isExtend = d.action === "extend" && !state.forceNew;
+    const isRefresh = d.action === "refresh_topic" && !state.forceNew;
     const job = await fetchJson("/api/research/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1000,10 +1073,11 @@ els.researchForm.addEventListener("submit", async (e) => {
         topic_slug: d.topic_slug || null,
         question_id: isExtend ? d.question_id : null,
         question: isExtend ? d.question : promptText,
-        guidance: isExtend ? promptText : null,
+        guidance: isExtend || isRefresh ? promptText : null,
         target_papers: Number(els.resTargetPapers.value) || 5,
         profile: els.activeProfile.value,
         model: els.activeModel.value || null,
+        action: isRefresh ? "refresh_topic" : "research",
       }),
     });
     els.researchModal.classList.add("hidden");

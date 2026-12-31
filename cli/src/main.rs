@@ -8,6 +8,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use commands::analysis::AnalysisCommand;
+use commands::change::ChangeCommand;
 use commands::db::DbCommand;
 use commands::library::LibraryCommand;
 use commands::paper::PaperCommand;
@@ -62,6 +63,11 @@ enum TopLevelCommand {
         #[command(subcommand)]
         command: LibraryCommand,
     },
+    /// Log and inspect research change entries
+    Change {
+        #[command(subcommand)]
+        command: ChangeCommand,
+    },
 }
 
 #[tokio::main]
@@ -83,5 +89,6 @@ async fn run() -> Result<()> {
         TopLevelCommand::Analysis { command } => commands::analysis::run(command).await,
         TopLevelCommand::Report { command } => commands::report::run(command).await,
         TopLevelCommand::Library { command } => commands::library::run(command).await,
+        TopLevelCommand::Change { command } => commands::change::run(command).await,
     }
 }

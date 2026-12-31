@@ -140,6 +140,11 @@ fn cli_and_db_vertical_slice_and_idempotency() {
 
     let qlist = run_thoth_json(&["question", "list", "--topic", &slug], &db_url, &data_dir);
     assert!(qlist.as_array().unwrap().iter().any(|item| item["id"] == qid));
+    assert!(qlist
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["is_overview"] == true));
 
     // 4. paper add + duplicate DOI upsert converges to same paper_id
     let doi = format!("10.9999/thoth.{slug}");
@@ -185,6 +190,44 @@ fn cli_and_db_vertical_slice_and_idempotency() {
         &data_dir,
     );
     assert_eq!(tpaper1["paper"]["id"], tpaper2["paper"]["id"]);
+
+    // 4c. paper add --topic links directly to topic without a question_id
+    let topic_only = serde_json::json!({
+        "title": "Topic Level Discovery Paper",
+        "published_year": 2025
+    })
+    .to_string();
+    let tponly = run_thoth_json(
+        &["paper", "add", "--topic", &slug, "--json", &topic_only],
+        &db_url,
+        &data_dir,
+    );
+    assert!(tponly["link"].is_null());
+    let tpapers = run_thoth_json(&["topic", "papers", "--slug", &slug], &db_url, &data_dir);
+    assert!(tpapers
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["title"] == "Topic Level Discovery Paper"));
+
+    // 4d. change log & change list
+    let ch = run_thoth_json(
+        &[
+            "change",
+            "log",
+            "--topic",
+            &slug,
+            "--question-id",
+            &qid,
+            "--summary",
+            "Added 1 topic-level paper",
+        ],
+        &db_url,
+        &data_dir,
+    );
+    assert_eq!(ch["summary"], "Added 1 topic-level paper");
+    let ch_list = run_thoth_json(&["change", "list", "--topic", &slug], &db_url, &data_dir);
+    assert!(!ch_list.as_array().unwrap().is_empty());
 
     // 5. paper select
     let sel = run_thoth_json(

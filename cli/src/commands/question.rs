@@ -52,6 +52,7 @@ struct QuestionListRow {
     question: String,
     status: crate::models::QuestionStatus,
     target_paper_count: i32,
+    is_overview: bool,
     created_at: DateTime<Utc>,
     topic_slug: String,
     topic_name: String,
@@ -150,9 +151,9 @@ pub async fn run(cmd: QuestionCommand) -> Result<()> {
 
             let created: ResearchQuestion = sqlx::query_as(
                 r#"
-                INSERT INTO research_questions (topic_id, question, target_paper_count)
-                VALUES ($1, $2, $3)
-                RETURNING id, topic_id, question, status, target_paper_count, created_at
+                INSERT INTO research_questions (topic_id, question, target_paper_count, is_overview)
+                VALUES ($1, $2, $3, false)
+                RETURNING id, topic_id, question, status, target_paper_count, is_overview, created_at
                 "#,
             )
             .bind(topic_row.id)
@@ -168,12 +169,12 @@ pub async fn run(cmd: QuestionCommand) -> Result<()> {
             let rows: Vec<QuestionListRow> = if let Some(slug) = topic {
                 sqlx::query_as(
                     r#"
-                    SELECT rq.id, rq.topic_id, rq.question, rq.status, rq.target_paper_count, rq.created_at,
+                    SELECT rq.id, rq.topic_id, rq.question, rq.status, rq.target_paper_count, rq.is_overview, rq.created_at,
                            t.slug AS topic_slug, t.name AS topic_name
                     FROM research_questions rq
                     JOIN topics t ON t.id = rq.topic_id
                     WHERE t.slug = $1
-                    ORDER BY rq.created_at DESC
+                    ORDER BY rq.is_overview DESC, rq.created_at DESC
                     "#,
                 )
                 .bind(slug)
@@ -183,11 +184,11 @@ pub async fn run(cmd: QuestionCommand) -> Result<()> {
             } else {
                 sqlx::query_as(
                     r#"
-                    SELECT rq.id, rq.topic_id, rq.question, rq.status, rq.target_paper_count, rq.created_at,
+                    SELECT rq.id, rq.topic_id, rq.question, rq.status, rq.target_paper_count, rq.is_overview, rq.created_at,
                            t.slug AS topic_slug, t.name AS topic_name
                     FROM research_questions rq
                     JOIN topics t ON t.id = rq.topic_id
-                    ORDER BY rq.created_at DESC
+                    ORDER BY rq.is_overview DESC, rq.created_at DESC
                     "#,
                 )
                 .fetch_all(&pool)
@@ -204,6 +205,7 @@ pub async fn run(cmd: QuestionCommand) -> Result<()> {
                         question: r.question,
                         status: r.status,
                         target_paper_count: r.target_paper_count,
+                        is_overview: r.is_overview,
                         created_at: r.created_at,
                     },
                     topic_slug: r.topic_slug,
@@ -216,7 +218,7 @@ pub async fn run(cmd: QuestionCommand) -> Result<()> {
         QuestionCommand::Status { id } => {
             let question: ResearchQuestion = sqlx::query_as(
                 r#"
-                SELECT id, topic_id, question, status, target_paper_count, created_at
+                SELECT id, topic_id, question, status, target_paper_count, is_overview, created_at
                 FROM research_questions
                 WHERE id = $1
                 "#,
@@ -276,7 +278,7 @@ pub async fn run(cmd: QuestionCommand) -> Result<()> {
         QuestionCommand::Context { id } => {
             let question: ResearchQuestion = sqlx::query_as(
                 r#"
-                SELECT id, topic_id, question, status, target_paper_count, created_at
+                SELECT id, topic_id, question, status, target_paper_count, is_overview, created_at
                 FROM research_questions
                 WHERE id = $1
                 "#,
