@@ -32,15 +32,19 @@ def get_llm_config() -> dict[str, str]:
     base_url_override = (os.environ.get("THOTH_LLM_BASE_URL") or "").strip().rstrip("/")
     model_override = (os.environ.get("THOTH_LLM_MODEL") or "").strip()
 
-    if provider == "gemini":
+    if provider in ("cloud", "gemini"):
         return {
-            "provider": "gemini",
+            "provider": "cloud",
             "base_url": base_url_override
+            or (os.environ.get("THOTH_CLOUD_BASE_URL") or "").strip().rstrip("/")
             or "https://generativelanguage.googleapis.com/v1beta/openai",
-            "model": model_override or "gemini-2.5-pro",
+            "model": model_override
+            or (os.environ.get("THOTH_CLOUD_MODEL") or "").strip()
+            or "gemini-2.5-pro",
             "api_key": (
-                os.environ.get("GEMINI_API_KEY")
+                os.environ.get("THOTH_CLOUD_API_KEY")
                 or os.environ.get("THOTH_LLM_API_KEY")
+                or os.environ.get("GEMINI_API_KEY")
                 or ""
             ).strip(),
         }
@@ -103,7 +107,7 @@ async def health() -> dict[str, Any]:
             "provider": cfg["provider"],
             "model": cfg["model"],
             "base_url": cfg["base_url"],
-            "configured": bool(cfg["api_key"]) if cfg["provider"] == "gemini" else True,
+            "configured": bool(cfg["api_key"]) if cfg["provider"] == "cloud" else True,
         },
     }
 
@@ -440,7 +444,7 @@ def get_paper_pdf(paper_id: UUID) -> FileResponse:
 class RouteRequest(BaseModel):
     prompt: str
     active_question_id: Optional[UUID] = None
-    provider: Optional[Literal["local", "gemini"]] = None
+    provider: Optional[Literal["local", "cloud", "gemini"]] = None
     model: Optional[str] = None
 
 
@@ -449,14 +453,21 @@ def resolve_llm_config(
     model_override: Optional[str] = None,
 ) -> dict[str, str]:
     cfg = get_llm_config()
-    if provider_override == "gemini":
+    if provider_override in ("cloud", "gemini"):
         return {
-            "provider": "gemini",
-            "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-            "model": (model_override or "").strip() or "gemini-2.5-pro",
+            "provider": "cloud",
+            "base_url": (
+                os.environ.get("THOTH_CLOUD_BASE_URL")
+                or os.environ.get("THOTH_LLM_BASE_URL")
+                or "https://generativelanguage.googleapis.com/v1beta/openai"
+            ).strip().rstrip("/"),
+            "model": (model_override or "").strip()
+            or (os.environ.get("THOTH_CLOUD_MODEL") or "").strip()
+            or "gemini-2.5-pro",
             "api_key": (
-                os.environ.get("GEMINI_API_KEY")
+                os.environ.get("THOTH_CLOUD_API_KEY")
                 or os.environ.get("THOTH_LLM_API_KEY")
+                or os.environ.get("GEMINI_API_KEY")
                 or ""
             ).strip(),
         }
@@ -483,7 +494,7 @@ async def try_llm_route(
     model: Optional[str],
 ) -> Optional[dict[str, Any]]:
     cfg = resolve_llm_config(provider, model)
-    if cfg["provider"] == "gemini" and not cfg["api_key"]:
+    if cfg["provider"] == "cloud" and not cfg["api_key"]:
         return None
 
     q_by_id = {str(q["id"]): q for q in questions}
@@ -787,9 +798,16 @@ async def list_research_models() -> dict[str, Any]:
     if default_local and default_local not in local_models:
         local_models.append(default_local)
 
+    raw_cloud = (os.environ.get("THOTH_CLOUD_MODELS") or "").strip()
+    cloud_models = (
+        [m.strip() for m in raw_cloud.split(",") if m.strip()]
+        if raw_cloud
+        else ["gemini-2.5-pro", "gemini-2.5-flash"]
+    )
+
     return {
         "thoth-local": local_models,
-        "thoth-cloud": ["gemini-2.5-pro", "gemini-2.5-flash"],
+        "thoth-cloud": cloud_models,
     }
 
 
@@ -867,7 +885,7 @@ class ChatMessage(BaseModel):
 class ChatRequest(BaseModel):
     question_id: Optional[UUID] = None
     scope: Literal["auto", "question", "library"] = "auto"
-    provider: Optional[Literal["local", "gemini"]] = None
+    provider: Optional[Literal["local", "cloud", "gemini"]] = None
     model: Optional[str] = None
     messages: list[ChatMessage]
 
@@ -1044,10 +1062,10 @@ async def shallow_chat(req: ChatRequest) -> dict[str, Any]:
 
     cfg = resolve_llm_config(req.provider, req.model)
 
-    if cfg["provider"] == "gemini" and not cfg["api_key"]:
+    if cfg["provider"] == "cloud" and not cfg["api_key"]:
         raise HTTPException(
             status_code=400,
-            detail="GEMINI_API_KEY is not set for THOTH_LLM_PROVIDER=gemini",
+            detail="Cloud API key is not set (THOTH_CLOUD_API_KEY, THOTH_LLM_API_KEY, or GEMINI_API_KEY)",
         )
 
     system_prompt = (

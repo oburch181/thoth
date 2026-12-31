@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**", "review/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  cli-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: thoth_user
+          POSTGRES_PASSWORD: changeme
+          POSTGRES_DB: thoth
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U thoth_user -d thoth"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - name: Run CLI unit and integration tests
+        env:
+          DATABASE_URL: postgresql://thoth_user:changeme@127.0.0.1:5432/thoth
+        run: cargo test --manifest-path cli/Cargo.toml
+
+  ui-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install UI dependencies
+        run: pip install -r ui/requirements.txt
+      - name: Run UI and bridge tests
+        run: python3 -m unittest discover -s ui/tests -v
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build thoth-ui Docker image
+        run: docker build -t thoth-ui:ci ./ui

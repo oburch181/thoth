@@ -243,7 +243,7 @@ async function loadHealth() {
 
     if (savedProfile === "thoth-local" || savedProfile === "thoth-cloud") {
       els.activeProfile.value = savedProfile;
-    } else if (llm.provider === "gemini") {
+    } else if (llm.provider === "cloud" || llm.provider === "gemini") {
       els.activeProfile.value = "thoth-cloud";
     } else {
       els.activeProfile.value = "thoth-local";
@@ -572,7 +572,7 @@ els.chatForm.addEventListener("submit", async (e) => {
       body: JSON.stringify({
         question_id: state.currentQuestionId,
         scope: "auto",
-        provider: els.activeProfile.value === "thoth-cloud" ? "gemini" : "local",
+        provider: els.activeProfile.value === "thoth-cloud" ? "cloud" : "local",
         model: els.activeModel.value || null,
         messages: state.chatHistory,
       }),
@@ -971,7 +971,7 @@ async function updateRoutePreview() {
       body: JSON.stringify({
         prompt: text,
         active_question_id: state.currentQuestionId,
-        provider: els.activeProfile.value === "thoth-cloud" ? "gemini" : "local",
+        provider: els.activeProfile.value === "thoth-cloud" ? "cloud" : "local",
         model: els.activeModel.value || null,
       }),
     });

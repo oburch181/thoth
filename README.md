@@ -31,9 +31,9 @@ flowchart LR
     UI -->|Playbooks & contract| Skills
 
     Hermes -.->|thoth-local| Llama[llama-server<br/>127.0.0.1:9931/v1]
-    Hermes -.->|thoth-cloud| Gemini[Gemini API]
+    Hermes -.->|thoth-cloud| Cloud[Cloud LLM API]
     UI -.->|Topbar selector: local| Llama
-    UI -.->|Topbar selector: cloud| Gemini
+    UI -.->|Topbar selector: cloud| Cloud
 ```
 
 ---
@@ -46,7 +46,7 @@ flowchart LR
 - **Rust / Cargo** (or Nix) to build the `thoth` CLI
 - **`uv` / `uvx`** for PDF-to-Markdown conversion (`uvx docling convert`)
 - **Hermes Agent CLI** (`hermes` on `PATH`; the interactive TUI is not required because `hermes-bridge.py` runs `hermes -z` headlessly)
-- **Inference backend**: local `llama-server` on `127.0.0.1:9931/v1` and/or a Gemini API key
+- **Inference backend**: local `llama-server` on `127.0.0.1:9931/v1` and/or a cloud LLM API key
 
 ### 1. Build and install the `thoth` CLI
 
@@ -90,7 +90,7 @@ thoth db migrate
 
 This symlinks `hermes/config.{local,cloud}.yaml`, `hermes/soul.md` (`SOUL.md`), and each skill folder (`skills/research-workflow`, `skills/shallow-research`) into `~/.hermes/profiles/thoth-local` and `~/.hermes/profiles/thoth-cloud`.
 
-If using `thoth-cloud`, set `GEMINI_API_KEY` in `~/.hermes/profiles/thoth-cloud/.env` (for Hermes) and in `.env` (for `thoth-ui`).
+If using `thoth-cloud`, configure your cloud provider credentials in `~/.hermes/profiles/thoth-cloud/.env` (for Hermes) and in `.env` (`THOTH_CLOUD_API_KEY` or `GEMINI_API_KEY` for `thoth-ui`).
 
 ---
 
@@ -98,7 +98,7 @@ If using `thoth-cloud`, set `GEMINI_API_KEY` in `~/.hermes/profiles/thoth-cloud/
 
 ### Web UI (`http://127.0.0.1:3000`)
 
-- **Topbar selectors**: Pick a **Topic**, **Prompt**, **Report Version** (when multiple versions exist), and the shared **Profile & Model** (`local` or `cloud (Gemini)`), which applies to both **+ Deep Research** and **Quick Q&A** and persists in `localStorage`.
+- **Topbar selectors**: Pick a **Topic**, **Prompt**, **Report Version** (when multiple versions exist), and the shared **Profile & Model** (`local` or `cloud`), which applies to both **+ Deep Research** and **Quick Q&A** and persists in `localStorage`.
 - **+ Deep Research**: Enter any research prompt. The router checks existing topics/prompts (via the active LLM with keyword fallback) to decide whether to extend an existing prompt, add a prompt to an existing topic, or create a new topic (editable inline before launch). Active runs show a 5-step progress bar, recent paper updates, a live auto-scrolling log drawer, and a **Stop** button.
 - **Report & Primary Sources tabs**: View the rendered Markdown report with clickable `[paper:<uuid>]` citations that open paper metadata, structured analyses, converted Markdown, and PDFs.
 - **Schema & Playbook tab**: View the live `research-workflow` / `shallow-research` playbooks, `SOUL.md` contract, and PostgreSQL schema.
@@ -109,7 +109,7 @@ If using `thoth-cloud`, set `GEMINI_API_KEY` in `~/.hermes/profiles/thoth-cloud/
 The UI defaults to local `llama-server` (`http://host.docker.internal:9931/v1`). You can switch models live in the topbar, or change the container default:
 
 ```bash
-THOTH_LLM_PROVIDER=gemini GEMINI_API_KEY="your-key" docker compose up -d ui
+THOTH_LLM_PROVIDER=cloud THOTH_CLOUD_API_KEY="your-key" docker compose up -d ui
 ```
 
 Switch back to local:
@@ -118,7 +118,13 @@ Switch back to local:
 THOTH_LLM_PROVIDER=local docker compose up -d ui
 ```
 
-Optional overrides: `THOTH_LLM_MODEL` and `THOTH_LLM_BASE_URL`.
+Optional overrides: `THOTH_LLM_MODEL`, `THOTH_LLM_BASE_URL`, `THOTH_CLOUD_MODELS`, and `THOTH_CLOUD_BASE_URL`.
+
+---
+
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md) for planned server-deployment work (authentication, multi-user isolation, Helm chart, and literature connectors).
 
 ### Running Hermes directly in a terminal (optional)
 
