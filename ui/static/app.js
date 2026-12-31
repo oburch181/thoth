@@ -686,6 +686,14 @@ async function renderLiveProgress(question, papers) {
   for (const p of papers) {
     if (counts[p.link_status] !== undefined) counts[p.link_status] += 1;
   }
+  const pendingCount = counts.discovered + counts.selected + counts.converted;
+  const targetGoal = activeRunningJob
+    ? (activeRunningJob.target_papers || question.target_paper_count || 5)
+    : (question.target_paper_count || 5);
+  const analyzedDisplay =
+    counts.analyzed >= targetGoal
+      ? `<strong>${counts.analyzed}</strong>`
+      : `<strong>${counts.analyzed}/${targetGoal}</strong>`;
 
   let currentStep = 1;
   if (activeRunningJob) {
@@ -788,10 +796,9 @@ async function renderLiveProgress(question, papers) {
     <div class="progress-row">
       <div>${activeBanner}</div>
       <div class="progress-steps">
-        <span>Discovered: <strong>${counts.discovered}</strong></span>
-        <span>Selected: <strong>${counts.selected}</strong></span>
-        <span>Converted: <strong>${counts.converted}</strong></span>
-        <span>Analyzed: <strong>${counts.analyzed}/${question.target_paper_count}</strong></span>
+        <span>Total: <strong>${papers.length}</strong></span>
+        <span>Queued: <strong>${pendingCount}</strong></span>
+        <span>Analyzed: ${analyzedDisplay}</span>
         ${
           activeRunningJob
             ? `<button type="button" class="btn danger" id="stopJobBtn">Stop</button>`
