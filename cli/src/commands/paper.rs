@@ -26,10 +26,12 @@ impl From<PaperAddStatus> for PaperLinkStatus {
 
 #[derive(Debug, Subcommand)]
 pub enum PaperCommand {
-    /// Add or upsert a paper and link it to a research question
+    /// Add or upsert a paper and link it to a research prompt and/or topic
     Add {
         #[arg(long)]
-        question_id: Uuid,
+        question_id: Option<Uuid>,
+        #[arg(long)]
+        topic: Option<String>,
         #[arg(long)]
         json: String,
         #[arg(long, value_enum)]
@@ -82,7 +84,8 @@ struct PaperAddInput {
 #[derive(Debug, Serialize)]
 struct PaperAddOutput {
     paper: Paper,
-    link: QuestionPaper,
+    link: Option<QuestionPaper>,
+    topic_id: Uuid,
 }
 
 pub async fn run(cmd: PaperCommand) -> Result<()> {
@@ -90,9 +93,14 @@ pub async fn run(cmd: PaperCommand) -> Result<()> {
     match cmd {
         PaperCommand::Add {
             question_id,
+            topic,
             json,
             status,
         } => {
+            if question_id.is_none() && topic.is_none() {
+                return Err(anyhow!("provide either --question-id or --topic"));
+            }
+
             let input: PaperAddInput =
                 serde_json::from_str(&json).context("failed to parse --json paper payload")?;
 
@@ -108,17 +116,26 @@ pub async fn run(cmd: PaperCommand) -> Result<()> {
 
             let mut tx = pool.begin().await.context("failed to start transaction")?;
 
-            let question_exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM research_questions WHERE id = $1)",
-            )
-            .bind(question_id)
-            .fetch_one(&mut *tx)
-            .await
-            .context("failed to check research question existence")?;
-
-            if !question_exists {
-                return Err(anyhow!("research question not found: {question_id}"));
-            }
+            let resolved_topic_id: Uuid = if let Some(qid) = question_id {
+                let tid: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT topic_id FROM research_questions WHERE id = $1",
+                )
+                .bind(qid)
+                .fetch_optional(&mut *tx)
+                .await
+                .context("failed to check research question existence")?;
+                tid.ok_or_else(|| anyhow!("research question not found: {qid}"))?
+            } else {
+                let slug = topic.as_deref().unwrap();
+                let tid: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM topics WHERE slug = $1",
+                )
+                .bind(slug)
+                .fetch_optional(&mut *tx)
+                .await
+                .context("failed to look up topic")?;
+                tid.ok_or_else(|| anyhow!("topic not found for slug: {slug}"))?
+            };
 
             let existing: Option<Paper> = if doi.is_some() || arxiv_id.is_some() {
                 sqlx::query_as(
@@ -211,30 +228,54 @@ pub async fn run(cmd: PaperCommand) -> Result<()> {
             let link_status: PaperLinkStatus =
                 status.map(Into::into).unwrap_or(PaperLinkStatus::Discovered);
 
-            let link: QuestionPaper = sqlx::query_as(
+            sqlx::query(
                 r#"
-                INSERT INTO question_papers (question_id, paper_id, status)
+                INSERT INTO topic_papers (topic_id, paper_id, status)
                 VALUES ($1, $2, $3)
-                ON CONFLICT (question_id, paper_id) DO UPDATE
-                SET status = CASE
-                        WHEN $4 THEN EXCLUDED.status
-                        ELSE question_papers.status
-                    END,
-                    updated_at = now()
-                RETURNING question_id, paper_id, status, relevance_note, updated_at
+                ON CONFLICT (topic_id, paper_id) DO NOTHING
                 "#,
             )
-            .bind(question_id)
+            .bind(resolved_topic_id)
             .bind(paper.id)
             .bind(link_status)
-            .bind(explicit_status)
-            .fetch_one(&mut *tx)
+            .execute(&mut *tx)
             .await
-            .context("failed to link paper to question")?;
+            .context("failed to link paper to topic")?;
+
+            let link: Option<QuestionPaper> = if let Some(qid) = question_id {
+                Some(
+                    sqlx::query_as(
+                        r#"
+                        INSERT INTO question_papers (question_id, paper_id, status)
+                        VALUES ($1, $2, $3)
+                        ON CONFLICT (question_id, paper_id) DO UPDATE
+                        SET status = CASE
+                                WHEN $4 THEN EXCLUDED.status
+                                ELSE question_papers.status
+                            END,
+                            updated_at = now()
+                        RETURNING question_id, paper_id, status, relevance_note, updated_at
+                        "#,
+                    )
+                    .bind(qid)
+                    .bind(paper.id)
+                    .bind(link_status)
+                    .bind(explicit_status)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .context("failed to link paper to question")?,
+                )
+            } else {
+                None
+            };
 
             tx.commit().await.context("failed to commit transaction")?;
 
-            print_json(&PaperAddOutput { paper, link })
+            print_json(&PaperAddOutput {
+                paper,
+                link,
+                topic_id: resolved_topic_id,
+            })
         }
         PaperCommand::Select {
             question_id,

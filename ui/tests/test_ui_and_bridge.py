@@ -145,6 +145,7 @@ class UiAppTests(unittest.TestCase):
                         "question": "Test question",
                         "status": "synthesized",
                         "target_paper_count": 5,
+                        "is_overview": False,
                         "created_at": "2026-12-27T00:00:00Z",
                         "topic_slug": "test-topic",
                         "topic_name": "Test Topic",
@@ -165,6 +166,8 @@ class UiAppTests(unittest.TestCase):
                 )
             if "FROM question_papers" in sql:
                 return FakeCursorResult(all_rows=[])
+            if "FROM research_changes" in sql:
+                return FakeCursorResult(all_rows=[])
             return FakeCursorResult()
 
         with patch.object(ui_app, "get_conn", return_value=FakeConn(handler)):
@@ -173,6 +176,7 @@ class UiAppTests(unittest.TestCase):
             body = res.json()
             self.assertEqual(body["versions"], [2, 1])
             self.assertEqual(body["report"]["version"], 1)
+            self.assertEqual(body["changes"], [])
 
     def test_delete_topic(self):
         tid = uuid4()

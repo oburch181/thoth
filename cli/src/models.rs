@@ -157,6 +157,7 @@ pub struct ResearchQuestion {
     pub question: String,
     pub status: QuestionStatus,
     pub target_paper_count: i32,
+    pub is_overview: bool,
     pub created_at: DateTime<Utc>,
 }
 
