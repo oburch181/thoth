@@ -101,21 +101,16 @@ pub async fn run(cmd: TopicCommand) -> Result<()> {
             .await
             .context("failed to create or update topic")?;
 
-            let overview_prompt = format!(
-                "Overview: What are the core concepts, key findings, methods, and open questions in {}?",
-                topic.name
-            );
             sqlx::query(
                 r#"
                 INSERT INTO research_questions (topic_id, question, status, target_paper_count, is_overview)
-                SELECT $1, $2, 'open', 5, true
+                SELECT $1, 'Overview', 'open', 5, true
                 WHERE NOT EXISTS (
                     SELECT 1 FROM research_questions WHERE topic_id = $1 AND is_overview = true
                 )
                 "#,
             )
             .bind(topic.id)
-            .bind(&overview_prompt)
             .execute(&mut *tx)
             .await
             .context("failed to ensure default overview prompt for topic")?;

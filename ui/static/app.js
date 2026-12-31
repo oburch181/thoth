@@ -294,8 +294,7 @@ async function loadQuestions(topicId) {
   for (const q of state.questions) {
     const opt = document.createElement("option");
     opt.value = q.id;
-    const prefix = q.is_overview ? "[Overview] " : "";
-    const text = `${prefix}${q.question}`;
+    const text = q.is_overview ? "Overview" : q.question;
     opt.textContent = text.length > 76 ? `${text.slice(0, 76)}...` : text;
     els.questionSelect.appendChild(opt);
   }

@@ -145,6 +145,7 @@ class UiAppTests(unittest.TestCase):
                         "question": "Test question",
                         "status": "synthesized",
                         "target_paper_count": 5,
+                        "is_overview": False,
                         "created_at": "2026-12-27T00:00:00Z",
                         "topic_slug": "test-topic",
                         "topic_name": "Test Topic",

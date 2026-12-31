@@ -291,30 +291,56 @@ def get_question_detail(
                     "updated_at": None,
                 }
 
-        papers = conn.execute(
-            """
-            SELECT p.id, p.doi, p.arxiv_id, p.title, p.authors, p.abstract_text,
-                   p.published_year, p.pdf_url, p.pdf_path, p.md_path,
-                   qp.status AS link_status, qp.relevance_note, qp.updated_at,
-                   (pa.id IS NOT NULL) AS has_analysis
-            FROM question_papers qp
-            JOIN papers p ON p.id = qp.paper_id
-            LEFT JOIN paper_analyses pa
-              ON pa.question_id = qp.question_id AND pa.paper_id = qp.paper_id
-            WHERE qp.question_id = %s
-            ORDER BY
-                CASE qp.status
-                    WHEN 'analyzed' THEN 0
-                    WHEN 'converted' THEN 1
-                    WHEN 'selected' THEN 2
-                    WHEN 'discovered' THEN 3
-                    ELSE 4
-                END,
-                p.published_year DESC NULLS LAST,
-                p.title ASC
-            """,
-            (question_id,),
-        ).fetchall()
+        if question["is_overview"]:
+            papers = conn.execute(
+                """
+                SELECT DISTINCT ON (p.id)
+                       p.id, p.doi, p.arxiv_id, p.title, p.authors, p.abstract_text,
+                       p.published_year, p.pdf_url, p.pdf_path, p.md_path,
+                       COALESCE(qp.status, tp.status, 'discovered') AS link_status,
+                       COALESCE(qp.relevance_note, tp.note) AS relevance_note,
+                       COALESCE(qp.updated_at, tp.created_at) AS updated_at,
+                       EXISTS(
+                           SELECT 1 FROM paper_analyses pa2
+                           JOIN research_questions rq2 ON rq2.id = pa2.question_id
+                           WHERE pa2.paper_id = p.id AND rq2.topic_id = %s
+                       ) AS has_analysis
+                FROM papers p
+                LEFT JOIN topic_papers tp
+                  ON tp.paper_id = p.id AND tp.topic_id = %s
+                LEFT JOIN question_papers qp
+                  ON qp.paper_id = p.id
+                  AND qp.question_id IN (SELECT id FROM research_questions WHERE topic_id = %s)
+                WHERE tp.topic_id IS NOT NULL OR qp.question_id IS NOT NULL
+                ORDER BY p.id, p.published_year DESC NULLS LAST, p.title ASC
+                """,
+                (question["topic_id"], question["topic_id"], question["topic_id"]),
+            ).fetchall()
+        else:
+            papers = conn.execute(
+                """
+                SELECT p.id, p.doi, p.arxiv_id, p.title, p.authors, p.abstract_text,
+                       p.published_year, p.pdf_url, p.pdf_path, p.md_path,
+                       qp.status AS link_status, qp.relevance_note, qp.updated_at,
+                       (pa.id IS NOT NULL) AS has_analysis
+                FROM question_papers qp
+                JOIN papers p ON p.id = qp.paper_id
+                LEFT JOIN paper_analyses pa
+                  ON pa.question_id = qp.question_id AND pa.paper_id = qp.paper_id
+                WHERE qp.question_id = %s
+                ORDER BY
+                    CASE qp.status
+                        WHEN 'analyzed' THEN 0
+                        WHEN 'converted' THEN 1
+                        WHEN 'selected' THEN 2
+                        WHEN 'discovered' THEN 3
+                        ELSE 4
+                    END,
+                    p.published_year DESC NULLS LAST,
+                    p.title ASC
+                """,
+                (question_id,),
+            ).fetchall()
 
         changes = conn.execute(
             """
@@ -859,7 +885,7 @@ def build_shallow_context(
     if question_id is not None and scope in ("auto", "question"):
         q = conn.execute(
             """
-            SELECT rq.id, rq.question, t.slug AS topic_slug, t.name AS topic_name
+            SELECT rq.id, rq.topic_id, rq.question, rq.is_overview, t.slug AS topic_slug, t.name AS topic_name
             FROM research_questions rq
             JOIN topics t ON t.id = rq.topic_id
             WHERE rq.id = %s
@@ -868,7 +894,7 @@ def build_shallow_context(
         ).fetchone()
         if q:
             chunks.append(
-                f"## Active Question Context\nTopic: {q['topic_name']} ({q['topic_slug']})\nQuestion: {q['question']}"
+                f"## Active Question Context\nTopic: {q['topic_name']} ({q['topic_slug']})\nPrompt: {q['question']}"
             )
 
         report = conn.execute(
@@ -893,17 +919,32 @@ def build_shallow_context(
                     f"### Saved Synthesis Report\n{fallback.read_text(encoding='utf-8')[:10000]}"
                 )
 
-        analyses = conn.execute(
-            """
-            SELECT pa.paper_id, pa.summary, pa.notes, pa.citations,
-                   p.title, p.published_year, p.doi, p.arxiv_id, p.abstract_text
-            FROM paper_analyses pa
-            JOIN papers p ON p.id = pa.paper_id
-            WHERE pa.question_id = %s
-            ORDER BY pa.created_at ASC
-            """,
-            (question_id,),
-        ).fetchall()
+        if q and q.get("is_overview"):
+            analyses = conn.execute(
+                """
+                SELECT DISTINCT ON (pa.paper_id)
+                       pa.paper_id, pa.summary, pa.notes, pa.citations,
+                       p.title, p.published_year, p.doi, p.arxiv_id, p.abstract_text
+                FROM paper_analyses pa
+                JOIN papers p ON p.id = pa.paper_id
+                JOIN research_questions rq ON rq.id = pa.question_id
+                WHERE rq.topic_id = %s
+                ORDER BY pa.paper_id, pa.created_at DESC
+                """,
+                (q["topic_id"],),
+            ).fetchall()
+        else:
+            analyses = conn.execute(
+                """
+                SELECT pa.paper_id, pa.summary, pa.notes, pa.citations,
+                       p.title, p.published_year, p.doi, p.arxiv_id, p.abstract_text
+                FROM paper_analyses pa
+                JOIN papers p ON p.id = pa.paper_id
+                WHERE pa.question_id = %s
+                ORDER BY pa.created_at ASC
+                """,
+                (question_id,),
+            ).fetchall()
         for a in analyses:
             pid = str(a["paper_id"])
             if pid not in seen_pids:
